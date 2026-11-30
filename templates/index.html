@@ -804,6 +804,21 @@ body{
       <div style="flex:1"></div>
       <span id="nllb-badge" class="nllb-no" style="cursor:pointer" onclick="switchPage('models');switchModelsTab('translate')" title="Перейти к загрузке моделей перевода">Нет моделей → ↗ Модели</span>
     </div>
+    <!-- AI Translation Options & Hint -->
+    <div id="tr-options-row" style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:10px 16px 6px 16px;background:var(--bg2);border-bottom:1px solid var(--border)">
+      <div style="display:flex;align-items:center;gap:6px">
+        <label style="font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.5px">Стиль:</label>
+        <select class="fsel" id="tr-sel-style" style="font-size:11px;padding:3px 8px" onchange="onTrStyleChange()">
+          <option value="free" selected>✨ Свободный перевод (живая адаптация)</option>
+          <option value="literal">🔬 Дословный подстрочник</option>
+        </select>
+      </div>
+      <label class="hub-chk" title="Находить игру слов и добавлять краткое пояснение [Прим. перев.]" style="font-size:11px"><input type="checkbox" id="tr-chk-puns" checked> 🎭 Игра слов и каламбуры</label>
+      <label class="hub-chk" title="Пояснять профессиональные термины, сленг и аббревиатуры" style="font-size:11px"><input type="checkbox" id="tr-chk-terms" checked> 💡 Пояснять термины и сленг</label>
+    </div>
+    <div id="tr-engine-hint" style="font-size:11px;color:var(--accent2);padding:7px 16px;background:var(--accent-dim);border-bottom:1px solid var(--accent);display:flex;align-items:center;gap:8px;line-height:1.4">
+      <span>✨</span> <span><b>ИИ свободный перевод:</b> модель адаптирует речь к контексту, обыгрывает юмор и добавляет примечания <code>[Прим. перев.: ...]</code> к каламбурам и терминам.</span>
+    </div>
     <!-- Progress -->
     <div class="tr-prog" id="tr-prog-wrap">
       <div class="prog-lbl" id="tr-prog-txt">Перевод...</div>
@@ -2476,11 +2491,18 @@ async function loadModels(){
   populateModelSelect();checkNllb();
 }
 function checkNllb(){
-  const trModels=allModels.filter(m=>m.arch==='nllb'||m.arch==='marian');
+  const trModels=allModels.filter(m=>m.arch==='nllb'||m.arch==='marian'||m.arch==='llm');
   nllbReady=trModels.some(m=>m.downloaded);
   const badge=document.getElementById('nllb-badge');
-  if(nllbReady){badge.textContent=`${trModels.filter(m=>m.downloaded).length} моделей перевода`;badge.className='nllb-ok';}
-  else{badge.textContent='Нет моделей → ↗ Модели';badge.className='nllb-no';}
+  if(badge){
+    if(nllbReady){
+      const llmCnt=trModels.filter(m=>m.arch==='llm').length;
+      badge.textContent=`${trModels.filter(m=>m.downloaded).length} моделей (${llmCnt?'ИИ + NLLB':'NLLB'})`;
+      badge.className='nllb-ok';
+    }else{
+      badge.textContent='Нет моделей → ↗ Модели';badge.className='nllb-no';
+    }
+  }
   populateTranslateModels();
   updateTranslateButtons();
 }
@@ -2488,12 +2510,33 @@ function populateTranslateModels(){
   const sel=document.getElementById('tr-sel-model');if(!sel)return;
   const prev=sel.value;
   sel.innerHTML='<option value="">— выберите модель —</option>';
-  const trModels=allModels.filter(m=>(m.arch==="nllb"||m.arch==="marian")&&m.downloaded);
-  trModels.forEach(m=>{
-    const o=document.createElement('option');o.value=m.key;o.textContent=m.label;
-    sel.appendChild(o);
-  });
+  const trModels=allModels.filter(m=>(m.arch==="nllb"||m.arch==="marian"||m.arch==="llm")&&m.downloaded);
+
+  const llmModels=trModels.filter(m=>m.arch==='llm');
+  const classicModels=trModels.filter(m=>m.arch!=='llm');
+
+  if(llmModels.length){
+    const grp=document.createElement('optgroup');
+    grp.label='🤖 ИИ Модели (Свободный перевод, игра слов, термины)';
+    llmModels.forEach(m=>{
+      const o=document.createElement('option');o.value=m.key;o.textContent=m.label;
+      grp.appendChild(o);
+    });
+    sel.appendChild(grp);
+  }
+
+  if(classicModels.length){
+    const grp=document.createElement('optgroup');
+    grp.label='🌐 Классический перевод (NLLB / Marian)';
+    classicModels.forEach(m=>{
+      const o=document.createElement('option');o.value=m.key;o.textContent=m.label;
+      grp.appendChild(o);
+    });
+    sel.appendChild(grp);
+  }
+
   if(prev&&trModels.find(m=>m.key===prev))sel.value=prev;
+  else if(llmModels.length)sel.value=llmModels[0].key;
   else if(trModels.length)sel.value=trModels[0].key;
   onTrModelChange();
 }
@@ -2502,6 +2545,26 @@ function onTrModelChange(){
   const m=allModels.find(x=>x.key===key);
   const srcSel=document.getElementById('tr-sel-src');
   const tgtSel=document.getElementById('tr-sel-tgt');
+  const optRow=document.getElementById('tr-options-row');
+  const hintEl=document.getElementById('tr-engine-hint');
+
+  const isLlm=m&&m.arch==='llm';
+  if(optRow)optRow.style.display=isLlm?'flex':'none';
+
+  if(hintEl){
+    if(isLlm){
+      hintEl.style.background='var(--accent-dim)';
+      hintEl.style.borderColor='var(--accent)';
+      hintEl.style.color='var(--accent2)';
+      hintEl.innerHTML='<span>✨</span> <span><b>ИИ свободный перевод:</b> модель адаптирует речь к контексту, обыгрывает юмор и добавляет примечания <code>[Прим. перев.: ...]</code> к каламбурам и терминам.</span>';
+    }else{
+      hintEl.style.background='var(--bg2)';
+      hintEl.style.borderColor='var(--border2)';
+      hintEl.style.color='var(--text2)';
+      hintEl.innerHTML='<span>ℹ</span> <span><b>Классический NLLB / Marian:</b> выполняет дословный машинный перевод без пояснений каламбуров и сленга. Для живого перевода выберите модель ИИ (Ollama: qwen2.5).</span>';
+    }
+  }
+
   if(m&&m.arch==='marian'){
     // Для Marian фиксируем языки
     if(srcSel)srcSel.value=nllbCodeFromSimple(m.src_lang||'en');
@@ -2515,6 +2578,7 @@ function onTrModelChange(){
   updateTranslateButtons();
   updateEta('translate-eta','translate',key);
 }
+function onTrStyleChange(){}
 function nllbCodeFromSimple(lang){
   const map={en:'eng_Latn',ru:'rus_Cyrl',de:'deu_Latn',fr:'fra_Latn',es:'spa_Latn',uk:'ukr_Cyrl',zh:'zho_Hans',ja:'jpn_Jpan',ar:'arb_Arab',pl:'pol_Latn',it:'ita_Latn',pt:'por_Latn'};
   return map[lang]||'eng_Latn';
@@ -2914,12 +2978,19 @@ function renderTranslatePage(){
     updateTranslateButtons();return;
   }
   empty.style.display='none';tbl.classList.remove('hidden');
+  const formatTr = (raw) => {
+    if(!raw) return '—';
+    const esc = escH(raw);
+    return esc.replace(/\[Прим\.\s*перев\.?:?\s*([^\]]+)\]/gi, (match, note) => {
+      return `<br><span style="display:inline-block;margin-top:4px;padding:3px 8px;border-radius:5px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.3);color:#fbbf24;font-size:11.5px;line-height:1.4">💡 <b>Прим. перев.:</b> ${note}</span>`;
+    });
+  };
   document.getElementById('tr-body').innerHTML=segs.map(s=>`
     <tr class="tr-row">
       <td style="width:104px;font-family:var(--mono);font-size:10.5px;color:var(--text2);white-space:nowrap">${escH(s.start_ts)}</td>
       <td style="width:104px;font-family:var(--mono);font-size:10.5px;color:var(--text2);white-space:nowrap">${escH(s.end_ts)}</td>
       <td style="color:var(--text);white-space:pre-wrap">${escH(s.text)}</td>
-      <td class="${s.translation?'trnl-cell':'empty-tr'}" style="white-space:pre-wrap">${s.translation?escH(s.translation):'—'}</td>
+      <td class="${s.translation?'trnl-cell':'empty-tr'}" style="white-space:pre-wrap">${formatTr(s.translation)}</td>
     </tr>`).join('');
   updateTranslateButtons();
 }
@@ -2937,12 +3008,26 @@ async function startTranslate(){
   const src=document.getElementById('tr-sel-src').value;
   const tgt=document.getElementById('tr-sel-tgt').value;
   if(src===tgt){toast('Языки оригинала и перевода совпадают','err');return;}
+  const style=document.getElementById('tr-opt-style')?.value||'free';
+  const explainPuns=document.getElementById('tr-opt-puns')?.checked??true;
+  const explainTerms=document.getElementById('tr-opt-terms')?.checked??true;
   document.getElementById('btn-translate').disabled=true;
   document.getElementById('tr-prog-wrap').classList.add('visible');
   document.getElementById('tr-prog-txt').textContent='Запуск перевода...';
   document.getElementById('tr-prog-fill').style.width='2%';
   try{
-    const r=await fetch(`/api/projects/${cur.id}/translate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model_key:modelKey,src_lang:src,tgt_lang:tgt})});
+    const r=await fetch(`/api/projects/${cur.id}/translate`,{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({
+        model_key:modelKey,
+        src_lang:src,
+        tgt_lang:tgt,
+        style:style,
+        explain_puns:explainPuns,
+        explain_terms:explainTerms
+      })
+    });
     const d=await safeJson(r);if(!r.ok)throw new Error(d.error||'Ошибка');
     trPollProgress();
   }catch(e){

@@ -1595,6 +1595,39 @@ def api_clean_duplicates():
     return jsonify({"ok": True, "freed_bytes": freed, "errors": errors})
 
 
+def _get_ollama_models(host: str = None) -> list:
+    """Detect models from local or configured Ollama instance."""
+    if not host:
+        host = _load_settings().get("ollama_url", "http://127.0.0.1:11434")
+    host = host.rstrip("/")
+    import urllib.request
+    try:
+        req = urllib.request.Request(f"{host}/api/tags", headers={"User-Agent": "TranscribeStudio"})
+        with urllib.request.urlopen(req, timeout=1.2) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            models = []
+            for m in data.get("models", []):
+                name = m.get("name", "")
+                size = m.get("size", 0)
+                size_mb = round(size / (1024 * 1024))
+                models.append({
+                    "key": f"ollama:{name}",
+                    "label": f"🤖 {name} (Ollama · ИИ свободный перевод)",
+                    "lang": "translate",
+                    "lang_name": "Перевод",
+                    "arch": "llm",
+                    "provider": "ollama",
+                    "model_name": name,
+                    "host": host,
+                    "size_mb": size_mb,
+                    "downloaded": True,
+                    "is_llm": True,
+                })
+            return models
+    except Exception:
+        return []
+
+
 @app.route("/api/models")
 def api_models():
     out = []
@@ -1604,6 +1637,27 @@ def api_models():
                     "lang_name":info["lang_name"],"arch":info["arch"],"size_mb":info["size_mb"],
                     "hf_id":info["id"],
                     "downloaded":is_downloaded(key),"dl_status":dl_st})
+    # Include Ollama LLM models
+    for om in _get_ollama_models():
+        out.append(om)
+    # Include custom LLM if configured
+    settings = _load_settings()
+    custom_url = settings.get("llm_api_url")
+    if custom_url:
+        custom_model = settings.get("llm_model", "gpt-4o-mini")
+        out.append({
+            "key": f"custom_llm:{custom_model}",
+            "label": f"✨ {custom_model} (API · ИИ свободный перевод)",
+            "lang": "translate",
+            "lang_name": "Перевод",
+            "arch": "llm",
+            "provider": "custom_api",
+            "model_name": custom_model,
+            "api_url": custom_url,
+            "downloaded": True,
+            "is_llm": True,
+            "size_mb": 0,
+        })
     return jsonify(out)
 
 @app.route("/api/models/<key>/download", methods=["POST"])
@@ -2659,6 +2713,155 @@ def _do_translate(pid: str, model_key: str, src_lang: str, tgt_lang: str):
                 pass
 
 
+def _do_translate_llm(pid: str, model_key: str, src_lang: str, tgt_lang: str,
+                       style: str = "free", explain_puns: bool = True, explain_terms: bool = True):
+    p = load_proj(pid)
+    if not p:
+        with _tr_lock:
+            _translate_status[pid] = {"status": "error", "error": "Проект не найден", "done": 0, "total": 0}
+        return
+    segments = p.get("segments", [])
+    total = len(segments)
+    with _tr_lock:
+        _translate_status[pid] = {"status": "running", "done": 0, "total": total, "error": None}
+
+    settings = _load_settings()
+    if model_key.startswith("ollama:"):
+        model_name = model_key.split("ollama:", 1)[1]
+        host = settings.get("ollama_url", "http://127.0.0.1:11434").rstrip("/")
+        api_url = f"{host}/api/chat"
+        provider = "ollama"
+        api_key = ""
+    elif model_key.startswith("custom_llm:"):
+        model_name = model_key.split("custom_llm:", 1)[1]
+        api_url = settings.get("llm_api_url", "").rstrip("/")
+        provider = "openai"
+        api_key = settings.get("llm_api_key", "")
+    else:
+        ollama_models = _get_ollama_models()
+        if ollama_models:
+            model_name = ollama_models[0]["model_name"]
+            host = settings.get("ollama_url", "http://127.0.0.1:11434").rstrip("/")
+            api_url = f"{host}/api/chat"
+            provider = "ollama"
+            api_key = ""
+        else:
+            with _tr_lock:
+                _translate_status[pid] = {"status": "error", "done": 0, "total": total, "error": "Модель ИИ не найдена. Убедитесь, что Ollama запущена."}
+            return
+
+    lang_names = {
+        "eng_Latn": "английский", "rus_Cyrl": "русский", "deu_Latn": "немецкий",
+        "fra_Latn": "французский", "spa_Latn": "испанский", "ukr_Cyrl": "украинский",
+        "zho_Hans": "китайский", "jpn_Jpan": "японский", "en": "английский", "ru": "русский"
+    }
+    src_human = lang_names.get(src_lang, src_lang)
+    tgt_human = lang_names.get(tgt_lang, tgt_lang)
+
+    rules = [
+        f"1. ЯЗЫК: Перевод ВСЕГДА строго на {tgt_human} язык.",
+        f"2. СТИЛЬ: {'Свободный, живой, естественный и идиоматичный разговорный перевод субтитров. Избегай дословного подстрочника.' if style == 'free' else 'Точный и аккуратный перевод.'}"
+    ]
+    if explain_puns:
+        rules.append("3. ИГРА СЛОВ И КАЛАМБУРЫ: Если во фразе есть юмор, игра слов или каламбур — адаптируй его в переводе, а в поле 'comment' кратко поясни игру слов (например: 'Игра слов: two-tired — созвучно с too tired (слишком устал)').")
+    else:
+        rules.append("3. ИГРА СЛОВ: Переводи естественно, поле 'comment' оставь строго пустым (\"\").")
+
+    if explain_terms:
+        rules.append("4. ТЕРМИНЫ И СЛЕНГ: Профессиональные термины, сленг и аббревиатуры переводи грамотно (как говорят специалисты) и в поле 'comment' поясни редкие или сложные термины (например: 'OOM kill — аварийное завершение процесса ядром Linux из-за нехватки RAM').")
+    else:
+        rules.append("4. ТЕРМИНЫ: Переводи грамотно, поле 'comment' оставь строго пустым (\"\").")
+
+    rules.append("5. ФОРМАТ: Верни строго валидный JSON объект со списком: {\"translations\": [{\"translation\": \"текст\", \"comment\": \"пояснение или пустая строка\"}]}. Число элементов должно в точности совпадать с числом входных реплик.")
+
+    system_prompt = (
+        f"Ты — высококлассный профессиональный переводчик субтитров с {src_human} языка на {tgt_human} язык.\n\n"
+        + "\n".join(rules)
+    )
+
+    BATCH = 5
+    done = 0
+    try:
+        import urllib.request
+
+        for i in range(0, total, BATCH):
+            batch_segs = segments[i:i + BATCH]
+            texts = [s.get("text", "").strip() for s in batch_segs]
+
+            user_content = f"Переведи следующие {len(texts)} реплик субтитров (учитывая общий контекст разговора):\n" + json.dumps(texts, ensure_ascii=False, indent=2)
+
+            if provider == "ollama":
+                payload = {
+                    "model": model_name,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_content}
+                    ],
+                    "stream": False,
+                    "format": "json",
+                    "options": {"temperature": 0.2}
+                }
+                headers = {"Content-Type": "application/json"}
+                req = urllib.request.Request(api_url, data=json.dumps(payload).encode("utf-8"), headers=headers)
+                with urllib.request.urlopen(req, timeout=180) as resp:
+                    resp_data = json.loads(resp.read().decode("utf-8"))
+                    content_str = resp_data.get("message", {}).get("content", "{}")
+                    parsed_json = json.loads(content_str)
+                    items = parsed_json.get("translations", [])
+            else:
+                payload = {
+                    "model": model_name,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_content}
+                    ],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.2
+                }
+                headers = {"Content-Type": "application/json"}
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                post_url = api_url if "/chat/completions" in api_url else f"{api_url}/chat/completions"
+                req = urllib.request.Request(post_url, data=json.dumps(payload).encode("utf-8"), headers=headers)
+                with urllib.request.urlopen(req, timeout=180) as resp:
+                    resp_data = json.loads(resp.read().decode("utf-8"))
+                    content_str = resp_data["choices"][0]["message"]["content"]
+                    parsed_json = json.loads(content_str)
+                    items = parsed_json.get("translations", [])
+
+            for j, seg in enumerate(batch_segs):
+                if j < len(items):
+                    tr_text = items[j].get("translation", "").strip()
+                    comment = items[j].get("comment", "").strip()
+                    if comment and (explain_puns or explain_terms):
+                        seg["translation"] = f"{tr_text} [Прим. перев.: {comment}]"
+                        seg["translation_note"] = comment
+                    else:
+                        seg["translation"] = tr_text
+                        seg.pop("translation_note", None)
+                else:
+                    seg["translation"] = texts[j]
+
+            done += len(batch_segs)
+            with _tr_lock:
+                _translate_status[pid]["done"] = done
+
+        p["segments"] = segments
+        p["has_translation"] = True
+        p["tr_src"] = src_lang
+        p["tr_tgt"] = tgt_lang
+        p["tr_model"] = model_key
+        p["tr_style"] = style
+        save_proj(p)
+
+        with _tr_lock:
+            _translate_status[pid] = {"status": "done", "done": total, "total": total, "error": None}
+    except Exception as e:
+        traceback.print_exc()
+        with _tr_lock:
+            _translate_status[pid] = {"status": "error", "done": done, "total": total, "error": str(e)}
+
+
 @app.route("/api/projects/<pid>/translate", methods=["POST"])
 def api_translate(pid):
     p = load_proj(pid)
@@ -2667,25 +2870,51 @@ def api_translate(pid):
     model_key = d.get("model_key","nllb-600m")
     src_lang  = d.get("src_lang","eng_Latn")
     tgt_lang  = d.get("tgt_lang","rus_Cyrl")
-    model_info = HF_MODELS.get(model_key)
-    if not model_info: return jsonify({"error":"Модель не найдена"}), 404
-    if not is_downloaded(model_key):
-        return jsonify({"error":f"Модель '{model_info['label']}' не скачана. Перейдите во вкладку «Модели»."}), 400
+    style     = d.get("style", "free")
+    explain_puns = bool(d.get("explain_puns", True))
+    explain_terms = bool(d.get("explain_terms", True))
+
     if not p.get("segments"):
         return jsonify({"error":"Нет сегментов для перевода. Сначала выполните транскрибацию."}), 400
-    # Для marian-моделей проверяем совместимость языков
-    if model_info.get("arch") == "marian":
-        m_src = model_info.get("src_lang","")
-        m_tgt = model_info.get("tgt_lang","")
-        # Приводим NLLB-коды к простым (eng_Latn -> en)
-        simple_src = src_lang.split("_")[0] if "_" in src_lang else src_lang
-        simple_tgt = tgt_lang.split("_")[0] if "_" in tgt_lang else tgt_lang
-        if simple_src != m_src or simple_tgt != m_tgt:
-            return jsonify({"error":f"Модель '{model_info['label']}' работает только {m_src.upper()}→{m_tgt.upper()}. Выберите другую модель или измените языки."}), 400
-    with _tr_lock: st = _translate_status.get(pid, {})
-    if st.get("status") == "running": return jsonify({"error":"Перевод уже выполняется"}), 409
-    threading.Thread(target=_do_translate, args=(pid,model_key,src_lang,tgt_lang), daemon=True).start()
+
+    is_llm = model_key.startswith("ollama:") or model_key.startswith("custom_llm:")
+    if not is_llm:
+        model_info = HF_MODELS.get(model_key)
+        if not model_info: return jsonify({"error":"Модель не найдена"}), 404
+        if not is_downloaded(model_key):
+            return jsonify({"error":f"Модель '{model_info['label']}' не скачана. Перейдите во вкладку «Модели»."}), 400
+        # Для marian-моделей проверяем совместимость языков
+        if model_info.get("arch") == "marian":
+            m_src = model_info.get("src_lang","")
+            m_tgt = model_info.get("tgt_lang","")
+            simple_src = src_lang.split("_")[0] if "_" in src_lang else src_lang
+            simple_tgt = tgt_lang.split("_")[0] if "_" in tgt_lang else tgt_lang
+            if simple_src != m_src or simple_tgt != m_tgt:
+                return jsonify({"error":f"Модель '{model_info['label']}' работает только {m_src.upper()}→{m_tgt.upper()}. Выберите другую модель или измените языки."}), 400
+
+    with _tr_lock:
+        st = _translate_status.get(pid, {})
+        if st.get("status") == "running": return jsonify({"error":"Перевод уже выполняется"}), 409
+        _translate_status[pid] = {"status": "running", "done": 0, "total": len(p.get("segments", [])), "error": None}
+
+    if is_llm:
+        threading.Thread(target=_do_translate_llm, args=(pid, model_key, src_lang, tgt_lang, style, explain_puns, explain_terms), daemon=True).start()
+    else:
+        threading.Thread(target=_do_translate, args=(pid, model_key, src_lang, tgt_lang), daemon=True).start()
+
     return jsonify({"ok":True})
+
+
+@app.route("/api/translate/ollama/status")
+def api_translate_ollama_status():
+    host = _load_settings().get("ollama_url", "http://127.0.0.1:11434")
+    models = _get_ollama_models(host)
+    return jsonify({
+        "available": len(models) > 0,
+        "running": len(models) > 0,
+        "host": host,
+        "models": models
+    })
 
 @app.route("/api/projects/<pid>/translate/status")
 def api_translate_status(pid):
