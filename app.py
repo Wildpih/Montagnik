@@ -473,6 +473,100 @@ def ts2s(ts: str) -> float:
     except Exception:
         return 0.0
 
+
+def read_subtitle_bytes(data: bytes) -> str:
+    """Safely decode subtitle byte content using common encodings."""
+    for enc in ("utf-8-sig", "utf-8", "cp1251", "cp1252", "latin-1"):
+        try:
+            return data.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def parse_subtitles_text(content: str) -> list:
+    """Parse SRT or WebVTT content into TranscribeStudio segment dicts."""
+    content = content.replace("\ufeff", "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = content.split("\n")
+
+    # Matches timestamp lines in SRT (HH:MM:SS,mmm --> HH:MM:SS,mmm)
+    # and WebVTT (HH:MM:SS.mmm --> HH:MM:SS.mmm or MM:SS.mmm --> MM:SS.mmm)
+    time_pat = re.compile(
+        r'^\s*(?:(\d{1,3}):)?(\d{1,2}):(\d{2})[,\.](\d{3})\s*-->\s*(?:(\d{1,3}):)?(\d{1,2}):(\d{2})[,\.](\d{3})'
+    )
+
+    def _to_secs(h, m, s, ms):
+        hours = int(h) if h is not None else 0
+        return hours * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+
+    tag_pat = re.compile(r'<[^>]+>')
+    segments = []
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        line = lines[i].strip()
+        m = time_pat.search(line)
+        if m:
+            start_s = _to_secs(m.group(1), m.group(2), m.group(3), m.group(4))
+            end_s = _to_secs(m.group(5), m.group(6), m.group(7), m.group(8))
+            if end_s <= start_s:
+                end_s = start_s + 0.1
+            i += 1
+            text_lines = []
+            while i < n:
+                cur_line = lines[i]
+                cur_stripped = cur_line.strip()
+                if time_pat.search(cur_line):
+                    break
+                if cur_stripped.isdigit() and i + 1 < n and time_pat.search(lines[i + 1]):
+                    break
+                if not cur_stripped:
+                    i += 1
+                    break
+                text_lines.append(cur_stripped)
+                i += 1
+
+            if any(tl.startswith('-') for tl in text_lines):
+                raw_text = '\n'.join(text_lines)
+            else:
+                raw_text = ' '.join(text_lines)
+
+            char = ""
+            v_m = re.search(r'<v\s+([^>]+)>(.*?)(?:</v>|$)', raw_text, flags=re.DOTALL)
+            if v_m:
+                char = v_m.group(1).strip()
+
+            clean_text = tag_pat.sub('', raw_text).strip()
+            clean_text = re.sub(r'[ \t]+', ' ', clean_text)
+
+            if not char:
+                spk_m = re.match(r'^[\[\(]([A-Za-zА-Яа-я0-9_\- ]{1,30})[\]\)]\s*(.+)$', clean_text)
+                if spk_m:
+                    char = spk_m.group(1).strip()
+                    clean_text = spk_m.group(2).strip()
+                else:
+                    spk_m2 = re.match(r'^([A-Za-zА-Яа-я0-9_\- ]{1,30}):\s+(.+)$', clean_text)
+                    if spk_m2 and not spk_m2.group(1).lower().startswith(('http', 'https', 'note')):
+                        char = spk_m2.group(1).strip()
+                        clean_text = spk_m2.group(2).strip()
+
+            if clean_text:
+                segments.append({
+                    "id": str(uuid.uuid4()),
+                    "start": round(start_s, 3),
+                    "end": round(end_s, 3),
+                    "start_ts": s2ts(start_s),
+                    "end_ts": s2ts(end_s),
+                    "text": clean_text,
+                    "character": char,
+                })
+        else:
+            i += 1
+
+    segments.sort(key=lambda s: (s["start"], s["end"]))
+    return segments
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Управление моделями
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1620,6 +1714,57 @@ def api_del(pid):
     if locked:
         return jsonify({"ok":True,"warning":f"Не удалось удалить файлы (заняты): {', '.join(locked)}"}), 200
     return jsonify({"ok":True})
+
+@app.route("/api/projects/<pid>/import_srt", methods=["POST"])
+def api_project_import_srt(pid):
+    """Import an .srt or .vtt subtitle file into an existing project."""
+    p = load_proj(pid)
+    if not p:
+        return jsonify({"error": "Проект не найден"}), 404
+
+    content = ""
+    mode = "replace"
+
+    if "file" in request.files:
+        f = request.files["file"]
+        if not f.filename:
+            return jsonify({"error": "Файл не выбран"}), 400
+        raw_bytes = f.read()
+        content = read_subtitle_bytes(raw_bytes)
+        mode = request.form.get("mode", "replace")
+    elif request.is_json:
+        data = request.json or {}
+        content = data.get("content", "")
+        mode = data.get("mode", "replace")
+    else:
+        return jsonify({"error": "Нет данных файла"}), 400
+
+    if not content.strip():
+        return jsonify({"error": "Файл субтитров пуст"}), 400
+
+    segments = parse_subtitles_text(content)
+    if not segments:
+        return jsonify({"error": "В файле не найдено корректных субтитров. Поддерживаются форматы .SRT и .VTT"}), 400
+
+    if mode == "append":
+        existing = p.get("segments", [])
+        existing.extend(segments)
+        existing.sort(key=lambda s: (s["start"], s["end"]))
+        p["segments"] = existing
+    else:
+        p["segments"] = segments
+
+    p["subtitles_imported"] = True
+    p["updated_at"] = datetime.now().isoformat()
+    save_proj(p)
+
+    return jsonify({
+        "ok": True,
+        "count": len(segments),
+        "total_count": len(p["segments"]),
+        "segments": p["segments"],
+        "name": p["name"],
+    })
 
 # ─────────────────────────────────────────────────────────────────────────────
 # API — Загрузка файла
@@ -3662,6 +3807,43 @@ def api_youtube_info():
                 },
             ]
 
+        # ── Subtitles & Captions extraction ──
+        subs_res = []
+        raw_subs = info.get("subtitles") or {}
+        for code, f_list in raw_subs.items():
+            name = code
+            if f_list and isinstance(f_list, list) and len(f_list) > 0 and isinstance(f_list[0], dict):
+                name = f_list[0].get("name") or code
+            subs_res.append({
+                "lang": code,
+                "name": name,
+                "is_auto": False,
+                "label": f"{name} ({code}) · Авторские" if name != code else f"{code} · Авторские"
+            })
+        raw_auto = info.get("automatic_captions") or {}
+        for code, f_list in raw_auto.items():
+            if code in raw_subs:
+                continue
+            name = code
+            if f_list and isinstance(f_list, list) and len(f_list) > 0 and isinstance(f_list[0], dict):
+                name = f_list[0].get("name") or code
+            subs_res.append({
+                "lang": code,
+                "name": name,
+                "is_auto": True,
+                "label": f"{name} ({code}) · Авто" if name != code else f"{code} · Авто"
+            })
+
+        def _sub_prio(item):
+            l = item["lang"].lower()
+            is_auto = item["is_auto"]
+            prio = 0
+            if l.startswith("ru"): prio = 20
+            elif l.startswith("en"): prio = 10
+            return (1 if is_auto else 0, -prio, item["name"].lower())
+
+        subs_res.sort(key=_sub_prio)
+
         return jsonify({
             "ok":       True,
             "title":    title,
@@ -3669,6 +3851,7 @@ def api_youtube_info():
             "duration": duration_str,
             "thumbnail": thumb,
             "formats":  result_fmts,
+            "subtitles": subs_res,
             "raw_count": len(formats),   # diagnostic
             "player_client": _yt_player_client,  # если понадобился обход "The page needs to be reloaded"
         })
@@ -3720,6 +3903,8 @@ def api_youtube_download():
     fmt_id    = d.get("format_id", "bestvideo+bestaudio/best")
     ext       = d.get("ext", "mp4")
     title     = d.get("title", "youtube")
+    sub_lang  = d.get("sub_lang", "").strip()
+    sub_auto  = bool(d.get("sub_auto", False))
     if not url:
         return jsonify({"error": "URL не указан"}), 400
 
@@ -3765,6 +3950,13 @@ def api_youtube_download():
                 "no_warnings": True,
                 "noplaylist": True,
             }
+            if sub_lang:
+                if sub_auto:
+                    ydl_opts["writeautomaticsub"] = True
+                else:
+                    ydl_opts["writesubtitles"] = True
+                ydl_opts["subtitleslangs"] = [sub_lang]
+                ydl_opts["subtitlesformat"] = "srt/vtt/best"
             if browser:
                 ydl_opts["cookiesfrombrowser"] = (browser, None, None, None)
             elif cookie_pid:
@@ -3922,13 +4114,28 @@ def api_youtube_download():
                 if not succeeded:
                     raise last_client_exc
 
-            # Find downloaded file
+            # Find downloaded files (separate media from subtitle tracks)
             downloaded = list(tmp_dir.iterdir())
             if not downloaded:
                 raise FileNotFoundError("yt-dlp не создал файл")
-            src_file = downloaded[0]
+
+            sub_files = [f for f in downloaded if f.suffix.lower() in {".srt", ".vtt"}]
+            media_files = [f for f in downloaded if f.suffix.lower() not in {".srt", ".vtt", ".txt", ".json", ".part", ".ytdl"}]
+            if not media_files:
+                raise FileNotFoundError("yt-dlp не создал медиа-файл")
+
+            src_file = media_files[0]
             dl_ext = src_file.suffix.lower()
             is_video = dl_ext in {".mp4",".mkv",".webm",".mov",".avi"}
+
+            parsed_segments = []
+            if sub_files:
+                try:
+                    sub_raw = read_subtitle_bytes(sub_files[0].read_bytes())
+                    parsed_segments = parse_subtitles_text(sub_raw)
+                    print(f"[YTDLP SUB] Загружено и распознано {len(parsed_segments)} субтитров из {sub_files[0].name}")
+                except Exception as e_sub:
+                    print(f"[YTDLP SUB ERR] {e_sub}")
 
             with _yt_lock:
                 _yt_status[pid].update({"progress": 97, "stage": "Извлечение аудио..."})
@@ -3952,11 +4159,12 @@ def api_youtube_download():
                 "id": proj_pid, "name": safe_title,
                 "created_at": datetime.now().isoformat(),
                 "updated_at": datetime.now().isoformat(),
-                "segments": [], "audio_file": str(wav_path),
+                "segments": parsed_segments, "audio_file": str(wav_path),
                 "has_video": is_video, "video_ext": dl_ext if is_video else "",
-                "model_key": "", "language": "en",
+                "model_key": "", "language": sub_lang or "en",
                 "audio_ready": True,
                 "hub_original_filename": title + dl_ext,
+                "subtitles_imported": bool(parsed_segments),
             }
             save_proj(proj)
 
@@ -3972,6 +4180,7 @@ def api_youtube_download():
                     "proj_name": safe_title,
                     "has_video": is_video,
                     "filename":  title + dl_ext,
+                    "subtitles_count": len(parsed_segments),
                 })
         except Exception as e:
             shutil.rmtree(str(tmp_dir), ignore_errors=True)
@@ -3998,6 +4207,92 @@ def api_youtube_status(pid):
     with _yt_lock:
         st = dict(_yt_status.get(pid, {"status": "unknown"}))
     return jsonify(st)
+
+
+@app.route("/api/youtube/download_subtitles", methods=["POST"])
+def api_youtube_download_subtitles():
+    """Download subtitle track directly from YouTube without downloading video/audio."""
+    d = request.json or {}
+    url = d.get("url", "").strip()
+    lang = d.get("lang", "").strip()
+    is_auto = bool(d.get("is_auto", False))
+    title = d.get("title", "subtitles")
+    save_dir = d.get("save_dir", "").strip()
+    browser = d.get("browser", "")
+    cookie_pid = d.get("cookie_pid", "")
+
+    if not url or not lang:
+        return jsonify({"error": "URL или язык субтитров не указан"}), 400
+
+    try:
+        import yt_dlp
+    except ImportError:
+        return jsonify({"error": "yt-dlp не установлен"}), 500
+
+    tmp_id = str(uuid.uuid4())
+    tmp_dir = UPLOAD_DIR / f"_ytsub_{tmp_id}"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    safe_title = _sanitize_filename(title) or "subtitles"
+
+    try:
+        opts = {
+            "skip_download": True,
+            "subtitleslangs": [lang],
+            "subtitlesformat": "srt/vtt/best",
+            "outtmpl": str(tmp_dir / f"{safe_title}.%(ext)s"),
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+        }
+        if is_auto:
+            opts["writeautomaticsub"] = True
+        else:
+            opts["writesubtitles"] = True
+
+        if browser:
+            opts["cookiesfrombrowser"] = (browser, None, None, None)
+        elif cookie_pid:
+            cf = UPLOAD_DIR / f"_cookies_{cookie_pid}.txt"
+            if cf.exists():
+                opts["cookiefile"] = str(cf)
+
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.download([url])
+
+        sub_files = [f for f in tmp_dir.iterdir() if f.suffix.lower() in {".srt", ".vtt"}]
+        if not sub_files:
+            return jsonify({"error": f"Не удалось скачать субтитры для языка {lang}"}), 404
+
+        sub_file = sub_files[0]
+        sub_raw = read_subtitle_bytes(sub_file.read_bytes())
+        parsed = parse_subtitles_text(sub_raw)
+
+        srt_lines = []
+        for i, s in enumerate(parsed, 1):
+            char = s.get("character", "").strip()
+            txt = f"{char}: {s['text']}" if char else s["text"]
+            srt_lines.extend([str(i), f"{s['start_ts']} --> {s['end_ts']}", txt, ""])
+        std_srt = "\n".join(srt_lines)
+
+        saved_path = ""
+        if save_dir:
+            out_dir = Path(save_dir)
+            if out_dir.exists() and out_dir.is_dir():
+                dst = out_dir / f"{safe_title}_{lang}.srt"
+                dst.write_text(std_srt, encoding="utf-8-sig")
+                saved_path = str(dst)
+
+        return jsonify({
+            "ok": True,
+            "count": len(parsed),
+            "filename": f"{safe_title}_{lang}.srt",
+            "srt": std_srt,
+            "path": saved_path,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+    finally:
+        shutil.rmtree(str(tmp_dir), ignore_errors=True)
 
 
 def _fmt_bytes(b: int) -> str:

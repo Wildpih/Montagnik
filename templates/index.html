@@ -612,6 +612,8 @@ body{
             <button class="btn-exp" id="btn-toc" onclick="toggleTocMenu()">📑 Оглавление</button>
             <div id="toc-menu" class="hidden" style="position:absolute;top:100%;left:10px;margin-top:4px;min-width:240px;max-width:360px;max-height:340px;overflow-y:auto;background:var(--bg2);border:1px solid var(--border2);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.4);z-index:50;padding:6px"></div>
             <button class="btn-exp" id="btn-mark-seg-bar" onclick="toggleMarkSegment()" title="Отметить начало/конец новой реплики [Горячие клавиши: [ или M]" style="border-color:var(--accent);color:var(--accent2)">⏺ Новая реплика</button>
+            <button class="btn-exp" id="btn-import-srt" onclick="triggerImportSrt()" title="Импортировать субтитры .SRT или .VTT в этот проект" style="border-color:var(--accent);color:var(--accent2)">📥 Импорт SRT</button>
+            <input type="file" id="inp-import-srt" accept=".srt,.vtt,.txt" style="display:none" onchange="doImportSrt(event)">
             <span class="tlbl">Экспорт:</span>
             <button class="btn-exp" onclick="exp('csv')">📄 CSV</button>
             <button class="btn-exp" onclick="exp('srt')">📺 SRT</button>
@@ -888,6 +890,24 @@ body{
         </div>
       </div>
 
+      <!-- Subtitles picker -->
+      <div id="yt-subs-wrap" style="display:none;flex-direction:column;gap:8px;background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:14px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div style="font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;display:flex;align-items:center;gap:6px">
+            <span>💬</span> Субтитры видео (транскрипция)
+          </div>
+          <button class="btn btn-ghost btn-sm" id="btn-yt-download-srt-only" onclick="ytDownloadSrtOnly()" style="font-size:11px;display:none" title="Скачать только файл субтитров .SRT на компьютер">⬇ Скачать только .SRT</button>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center">
+          <select id="yt-sub-select" class="fsel" style="flex:1;font-size:12px">
+            <option value="">Без субтитров (распознать нейросетью вручную)</option>
+          </select>
+        </div>
+        <div id="yt-sub-hint" style="font-size:11px;color:var(--text3);line-height:1.4">
+          Выбранные субтитры будут загружены вместе с видео и сразу добавлены в проект как готовая транскрипция.
+        </div>
+      </div>
+
       <!-- Progress -->
       <div id="yt-prog-wrap" style="display:none;flex-direction:column;gap:8px;background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:16px">
         <div style="display:flex;justify-content:space-between;align-items:center">
@@ -902,10 +922,11 @@ body{
 
       <!-- Done actions -->
       <div id="yt-done-section" style="display:none;flex-direction:column;gap:12px;background:rgba(34,197,94,.06);border:1px solid rgba(34,197,94,.22);border-radius:12px;padding:20px">
-        <div style="font-size:15px;font-weight:800;color:#4ade80">✅ Видео успешно загружено!</div>
+        <div id="yt-done-title" style="font-size:15px;font-weight:800;color:#4ade80">✅ Видео успешно загружено!</div>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <button class="btn btn-pri" style="flex:1;min-width:160px;padding:12px;font-size:13px" onclick="ytMakeProject()">📂 Открыть как проект</button>
           <button class="btn btn-ghost" style="flex:1;min-width:160px;padding:12px;font-size:13px" onclick="ytSaveToComputer()">⬇ Сохранить на компьютер</button>
+          <button class="btn btn-ghost" id="btn-yt-done-save-srt" style="display:none;flex:1;min-width:160px;padding:12px;font-size:13px" onclick="ytDoneSaveSrt()">📄 Сохранить субтитры (.srt)</button>
         </div>
         <button onclick="ytResetPage()" style="background:none;border:none;color:var(--text3);cursor:pointer;font-size:12px;text-align:left;padding:0">↺ Скачать другое видео</button>
       </div>
@@ -1125,6 +1146,7 @@ async function init(){
   await Promise.all([loadProjects(), loadModels(), hubLoadSettings()]);
   initAudioEvents();
   initHubDrop();
+  initTableAreaSrtDrop();
   initResizeHandles();
   switchPage('hub');
   loadGpuStatus();
@@ -1236,13 +1258,22 @@ function renderHubGrid(){
         <span>${fmtDate(p.updated_at)}</span>
         ${p.has_translation?'<span title="Есть перевод">🌐</span>':''}
       </div>
-      <button onclick="event.stopPropagation();hubExportProject('${p.id}','${escH(p.name).replace(/'/g,"\\'")}')"
-        style="margin-top:2px;display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 10px;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;color:var(--text2);font-size:11px;font-weight:700;cursor:pointer;transition:.15s"
-        onmouseenter="this.style.background='var(--accent-dim)';this.style.color='var(--accent2)';this.style.borderColor='var(--accent)'"
-        onmouseleave="this.style.background='var(--bg3)';this.style.color='var(--text2)';this.style.borderColor='var(--border2)'"
-        title="Скачать проект целиком: таблицы, дорожки, аудио">
-        ⬇ Скачать проект
-      </button>`;
+      <div style="margin-top:2px;display:flex;gap:6px">
+        <button onclick="event.stopPropagation();hubExportProject('${p.id}','${escH(p.name).replace(/'/g,"\\'")}')"
+          style="flex:1;display:flex;align-items:center;justify-content:center;gap:4px;padding:6px 6px;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;color:var(--text2);font-size:11px;font-weight:700;cursor:pointer;transition:.15s"
+          onmouseenter="this.style.background='var(--accent-dim)';this.style.color='var(--accent2)';this.style.borderColor='var(--accent)'"
+          onmouseleave="this.style.background='var(--bg3)';this.style.color='var(--text2)';this.style.borderColor='var(--border2)'"
+          title="Скачать проект целиком: таблицы, дорожки, аудио">
+          ⬇ Скачать
+        </button>
+        <button onclick="event.stopPropagation();triggerImportSrt('${p.id}')"
+          style="display:flex;align-items:center;justify-content:center;gap:4px;padding:6px 8px;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;color:var(--text2);font-size:11px;font-weight:700;cursor:pointer;transition:.15s"
+          onmouseenter="this.style.background='var(--accent-dim)';this.style.color='var(--accent2)';this.style.borderColor='var(--accent)'"
+          onmouseleave="this.style.background='var(--bg3)';this.style.color='var(--text2)';this.style.borderColor='var(--border2)'"
+          title="Импортировать субтитры .SRT в этот проект">
+          📥 SRT
+        </button>
+      </div>`;
     if(active) card.style.borderColor='var(--accent)';
     card.addEventListener('mouseenter',()=>{ if(!active)card.style.background='var(--bg3)'; });
     card.addEventListener('mouseleave',()=>{ if(!active)card.style.background='var(--bg2)'; });
@@ -3079,6 +3110,7 @@ async function ytCheckUpdate(force = false){
 // YOUTUBE DOWNLOADER
 // ═══════════════════════════════════════════════════════════════════════
 let _ytFormats=[], _ytSelFmt=null, _ytPollTimer=null, _ytTitle='', _ytCookiePid='', _ytPlayerClient='';
+let _ytSubtitles=[], _ytDoneSubCount=0, _srtTargetPid=null;
 
 // YouTube download state
 let _ytDonePid=null, _ytDoneHasVideo=false;
@@ -3102,6 +3134,21 @@ async function ytSaveToComputer(){
     if(!r.ok||j.error){toast('Ошибка: '+(j.error||r.status),'err');return;}
     const path=j.paths&&j.paths[0]||'';
     if(path) toastSaved(path); else toast('Сохранено','ok');
+  }catch(e){toast('Ошибка: '+e.message,'err');}
+}
+
+async function ytDoneSaveSrt(){
+  if(!_ytDonePid){toast('Нет данных о проекте','err');return;}
+  const folder=await askSaveFolder();
+  if(!folder)return;
+  try{
+    const r=await fetch('/api/projects/'+_ytDonePid+'/export/srt/save',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({save_dir:folder})
+    });
+    const d=await r.json();
+    if(d.ok) toastSaved(d.path);
+    else toast(d.error||'Ошибка сохранения SRT','err');
   }catch(e){toast('Ошибка: '+e.message,'err');}
 }
 
@@ -3140,14 +3187,18 @@ function ytUrlChanged(){
 }
 
 function ytReset(){
-  _ytFormats=[];_ytSelFmt=null;_ytTitle='';
+  _ytFormats=[];_ytSelFmt=null;_ytTitle='';_ytSubtitles=[];_ytDoneSubCount=0;
   const el=id=>document.getElementById(id);
   const hide=id=>{const e=el(id);if(e)e.style.display='none';};
   const show=id=>{const e=el(id);if(e)e.style.display='';};
   hide('yt-info');
   hide('yt-formats-wrap');
+  hide('yt-subs-wrap');
   hide('yt-prog-wrap');
   hide('yt-done-section');
+  const subSel=el('yt-sub-select');if(subSel)subSel.innerHTML='<option value="">Без субтитров (распознать нейросетью вручную)</option>';
+  const btnOnly=el('btn-yt-download-srt-only');if(btnOnly)btnOnly.style.display='none';
+  const saveSrtBtn=el('btn-yt-done-save-srt');if(saveSrtBtn)saveSrtBtn.style.display='none';
   const fmtV=el('yt-fmt-video');if(fmtV)fmtV.innerHTML='';
   const fmtA=el('yt-fmt-audio');if(fmtA)fmtA.innerHTML='';
   const warn=el('yt-warn');if(warn)warn.style.display='none';
@@ -3183,6 +3234,7 @@ async function ytFetchInfo(){
       return;
     }
     _ytTitle=d.title; _ytFormats=d.formats||[]; _ytPlayerClient=d.player_client||'';
+    _ytSubtitles=d.subtitles||[];
     // Show info card
     const infoEl=document.getElementById('yt-info');
     const thumbEl=document.getElementById('yt-thumb');
@@ -3201,9 +3253,10 @@ async function ytFetchInfo(){
     const warnEl=document.getElementById('yt-warn');
     if(warnEl){
       warnEl.style.display=isAuto?'':'none';
-      if(isAuto) warnEl.textContent='⚠ Точные форматы недоступны — универсальные опции.'+(d.raw_count?' Потоков найдено: '+d.raw_count+'.':'');
+      warnEl.textContent='⚠ Точные форматы недоступны — универсальные опции.'+(d.raw_count?' Потоков найдено: '+d.raw_count+'.':'');
     }
     ytRenderFormats(fmts);
+    ytRenderSubtitles(_ytSubtitles);
     const fmtsWrap=document.getElementById('yt-formats-wrap');
     if(fmtsWrap) fmtsWrap.style.display='flex';
   }catch(e){
@@ -3297,6 +3350,92 @@ function ytSelectFmt(f){
     '⬇ Скачать'+(f.size_str?' ('+f.size_str+')':'');
 }
 
+function ytRenderSubtitles(subs){
+  const subWrap=document.getElementById('yt-subs-wrap');
+  const sel=document.getElementById('yt-sub-select');
+  const btnOnly=document.getElementById('btn-yt-download-srt-only');
+  if(!subWrap||!sel)return;
+  sel.innerHTML='<option value="">Без субтитров (распознать нейросетью вручную)</option>';
+  if(!subs||!subs.length){
+    subWrap.style.display='none';
+    if(btnOnly)btnOnly.style.display='none';
+    return;
+  }
+  subWrap.style.display='flex';
+  if(btnOnly)btnOnly.style.display='';
+
+  const authors=subs.filter(s=>!s.is_auto);
+  const autos=subs.filter(s=>s.is_auto);
+  let preselectVal='';
+
+  if(authors.length){
+    const grp=document.createElement('optgroup');
+    grp.label='⭐ Авторские субтитры';
+    authors.forEach(s=>{
+      const opt=document.createElement('option');
+      opt.value=s.lang;
+      opt.dataset.auto='false';
+      opt.textContent=s.label;
+      grp.appendChild(opt);
+      if(!preselectVal && s.lang.toLowerCase().startsWith('ru')) preselectVal=s.lang;
+    });
+    sel.appendChild(grp);
+    if(!preselectVal && authors.length) preselectVal=authors[0].lang;
+  }
+
+  if(autos.length){
+    const grp=document.createElement('optgroup');
+    grp.label='🤖 Автоматические субтитры YouTube';
+    autos.forEach(s=>{
+      const opt=document.createElement('option');
+      opt.value=s.lang;
+      opt.dataset.auto='true';
+      opt.textContent=s.label;
+      grp.appendChild(opt);
+      if(!preselectVal && s.lang.toLowerCase().startsWith('ru')) preselectVal=s.lang;
+    });
+    sel.appendChild(grp);
+  }
+
+  if(preselectVal){
+    sel.value=preselectVal;
+  }
+}
+
+async function ytDownloadSrtOnly(){
+  const url=document.getElementById('yt-url').value.trim();
+  const subSel=document.getElementById('yt-sub-select');
+  if(!subSel||!subSel.value){
+    toast('Выберите язык субтитров в выпадающем списке','info');
+    return;
+  }
+  const folder=await askSaveFolder();
+  if(!folder)return;
+  const opt=subSel.selectedOptions[0];
+  const lang=subSel.value;
+  const is_auto=opt?(opt.dataset.auto==='true'):false;
+  const tid=toastPersist('Скачивание субтитров YouTube...');
+  try{
+    const {browser,cookie_pid}=ytGetCookieParams();
+    const r=await fetch('/api/youtube/download_subtitles',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({url,lang,is_auto,title:_ytTitle,save_dir:folder,browser,cookie_pid})
+    });
+    const d=await r.json();
+    toastDismiss(tid);
+    if(d.ok){
+      if(d.path) toastSaved(d.path);
+      else toast(`✅ Субтитры сохранены (${d.count} реплик)`,'ok');
+    }else{
+      toast('Ошибка: '+(d.error||'не удалось скачать субтитры'),'err');
+    }
+  }catch(e){
+    toastDismiss(tid);
+    toast('Ошибка: '+e.message,'err');
+  }
+}
+
 async function ytStartDownload(){
   if(!_ytSelFmt)return;
   const url=document.getElementById('yt-url').value.trim();
@@ -3306,9 +3445,16 @@ async function ytStartDownload(){
   const _pgS=document.getElementById('yt-dl-stage');if(_pgS)_pgS.textContent='Начало загрузки...';
   try{
     const {browser:_br,cookie_pid:_cpid}=ytGetCookieParams();
+    const subSel=document.getElementById('yt-sub-select');
+    let _subLang='', _subAuto=false;
+    if(subSel && subSel.value){
+      const opt=subSel.selectedOptions[0];
+      _subLang=subSel.value;
+      _subAuto=opt?(opt.dataset.auto==='true'):false;
+    }
     const r=await fetch('/api/youtube/download',{method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({url,format_id:_ytSelFmt.id,ext:_ytSelFmt.ext,title:_ytTitle,browser:_br,cookie_pid:_cpid,player_client:_ytPlayerClient})});
+      body:JSON.stringify({url,format_id:_ytSelFmt.id,ext:_ytSelFmt.ext,title:_ytTitle,browser:_br,cookie_pid:_cpid,player_client:_ytPlayerClient,sub_lang:_subLang,sub_auto:_subAuto})});
     const d=await r.json();
     if(!d.ok){
       const _es=document.getElementById('yt-dl-stage');
@@ -3334,6 +3480,21 @@ async function ytStartDownload(){
           // Store proj_pid for action buttons
           _ytDonePid=sd.proj_pid||null;
           _ytDoneHasVideo=sd.has_video||false;
+          _ytDoneSubCount=sd.subtitles_count||0;
+
+          const doneTitle=document.getElementById('yt-done-title');
+          if(doneTitle){
+            if(_ytDoneSubCount>0){
+              doneTitle.textContent=`✅ Видео успешно загружено! В проект добавлено ${_ytDoneSubCount} реплик из субтитров.`;
+            } else {
+              doneTitle.textContent='✅ Видео успешно загружено!';
+            }
+          }
+          const saveSrtBtn=document.getElementById('btn-yt-done-save-srt');
+          if(saveSrtBtn){
+            saveSrtBtn.style.display=(_ytDoneSubCount>0)?'':'none';
+          }
+
           // Show done action block, hide download button
           document.getElementById('yt-done-section').style.display='flex';
           document.getElementById('yt-footer').style.display='none';
@@ -3348,6 +3509,90 @@ async function ytStartDownload(){
     document.getElementById('yt-dl-stage').textContent='Ошибка: '+e.message;
     document.getElementById('yt-dl-btn').disabled=false;
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// SRT IMPORT
+// ═══════════════════════════════════════════════════════════════════════
+function triggerImportSrt(targetPid){
+  _srtTargetPid = targetPid || (cur ? cur.id : null);
+  if(!_srtTargetPid){
+    toast('Сначала откройте или выберите проект', 'err');
+    return;
+  }
+  const inp = document.getElementById('inp-import-srt');
+  if(inp){ inp.value = ''; inp.click(); }
+}
+
+async function doImportSrt(event, directFile){
+  const file = directFile || (event && event.target && event.target.files ? event.target.files[0] : null);
+  if(event && event.target) event.target.value = '';
+  if(!file) return;
+
+  const pid = _srtTargetPid || (cur ? cur.id : null);
+  if(!pid){ toast('Проект не выбран', 'err'); return; }
+
+  const isCurrent = cur && cur.id === pid;
+  if(isCurrent && cur.segments && cur.segments.length > 0){
+    const ok = confirm(`В проекте уже есть ${cur.segments.length} реплик.\nЗаменить их новыми репликами из файла «${file.name}»?\n\n(Вы сможете отменить действие через Ctrl+Z)`);
+    if(!ok) return;
+  }
+
+  const tid = toastPersist(`Импорт субтитров «${file.name}»...`);
+  const form = new FormData();
+  form.append('file', file);
+  form.append('mode', 'replace');
+
+  try{
+    const r = await fetch(`/api/projects/${pid}/import_srt`, {
+      method: 'POST',
+      body: form
+    });
+    const d = await safeJson(r);
+    toastDismiss(tid);
+    if(!r.ok || !d.ok){
+      toast('Ошибка импорта: ' + (d.error || 'не удалось прочитать субтитры'), 'err');
+      return;
+    }
+    toast(`✅ Импортировано ${d.count} реплик из «${file.name}»`, 'ok');
+    if(isCurrent){
+      pushHistory();
+      cur.segments = d.segments;
+      cur.subtitles_imported = true;
+      renderSegments();
+      updateSavedStatus(true);
+    }
+    await loadProjects();
+  }catch(e){
+    toastDismiss(tid);
+    toast('Ошибка импорта: ' + e.message, 'err');
+  }
+}
+
+function initTableAreaSrtDrop(){
+  const ta = document.getElementById('table-area');
+  if(!ta) return;
+  ta.addEventListener('dragover', e => {
+    e.preventDefault();
+    if(e.dataTransfer && e.dataTransfer.types.includes('Files')){
+      ta.style.outline = '2px dashed var(--accent)';
+    }
+  });
+  ta.addEventListener('dragleave', e => {
+    ta.style.outline = 'none';
+  });
+  ta.addEventListener('drop', e => {
+    e.preventDefault();
+    ta.style.outline = 'none';
+    if(!cur) return;
+    const file = e.dataTransfer.files[0];
+    if(!file) return;
+    const ext = file.name.split('.').pop().toLowerCase();
+    if(ext === 'srt' || ext === 'vtt' || ext === 'txt'){
+      _srtTargetPid = cur.id;
+      doImportSrt(null, file);
+    }
+  });
 }
 
 // ═══════════════════════════════════════════════════════════════════════
