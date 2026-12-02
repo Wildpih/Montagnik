@@ -965,6 +965,43 @@ def extract_audio(src: Path, dst: Path):
     except ffmpeg.Error as e:
         raise RuntimeError(f"FFmpeg: {e.stderr.decode() if e.stderr else e}")
 
+def extract_audio_hq(src: Path, dst: Path):
+    """Extract high-quality 44.1kHz stereo PCM WAV for crisp playback & video export."""
+    try:
+        (ffmpeg.input(str(src))
+               .output(str(dst), acodec="pcm_s16le", ac=2, ar=44100, loglevel="error")
+               .overwrite_output().run())
+    except FileNotFoundError:
+        raise RuntimeError("FFmpeg не найден. Убедитесь что ffmpeg.exe лежит в папке ffmpeg/")
+    except ffmpeg.Error as e:
+        raise RuntimeError(f"FFmpeg: {e.stderr.decode() if e.stderr else e}")
+
+def _hq_original_path(pid: str) -> Path:
+    return UPLOAD_DIR / f"{pid}_hq.wav"
+
+def _ensure_hq_original(pid: str, p: dict | None = None) -> Path:
+    """Return high-quality 44.1kHz stereo playback WAV for a project, lazily
+    extracting it from the original video if an older project lacks it."""
+    hq = _hq_original_path(pid)
+    if hq.exists():
+        return hq
+    if p is None:
+        p = load_proj(pid)
+    if p and p.get("has_video"):
+        ext = p.get("video_ext", ".mp4")
+        vid = UPLOAD_DIR / f"{pid}_video{ext}"
+        if vid.exists():
+            try:
+                extract_audio_hq(vid, hq)
+                if hq.exists():
+                    return hq
+            except Exception as e:
+                print(f"[AUDIO] HQ lazy extract failed for {pid}: {e}")
+    orig = UPLOAD_DIR / f"{pid}_original.wav"
+    if orig.exists():
+        return orig
+    return UPLOAD_DIR / f"{pid}.wav"
+
 def load_wav(wav: Path) -> np.ndarray:
     import wave
 
@@ -1853,6 +1890,10 @@ def api_upload(pid):
         wav = UPLOAD_DIR / f"{pid}.wav"
         try:
             extract_audio(raw, wav)
+            try:
+                extract_audio_hq(raw, _hq_original_path(pid))
+            except Exception as _hq_e:
+                print(f"[AUDIO] HQ extract fallback: {_hq_e}")
         except Exception as e:
             return jsonify({"error":str(e)}), 500
         finally:
@@ -1882,9 +1923,15 @@ def _send_audio_range(path: Path) -> Response:
     rh = request.headers.get("Range")
     if rh and "bytes=" in rh:
         try:
-            parts = rh.replace("bytes=", "").split("-")
-            b1 = int(parts[0]) if parts[0].strip() else 0
-            b2 = int(parts[1]) if len(parts) > 1 and parts[1].strip() else (fs - 1)
+            spec = rh.replace("bytes=", "").split(",")[0].strip()
+            parts = spec.split("-")
+            if not parts[0].strip() and len(parts) > 1 and parts[1].strip():
+                suffix = int(parts[1].strip())
+                b1 = max(0, fs - suffix)
+                b2 = fs - 1
+            else:
+                b1 = int(parts[0]) if parts[0].strip() else 0
+                b2 = int(parts[1]) if len(parts) > 1 and parts[1].strip() else (fs - 1)
             b2 = min(b2, fs - 1)
             if b1 >= fs or b1 > b2 or b1 < 0:
                 resp = Response(status=416)
@@ -1920,6 +1967,21 @@ def _send_audio_range(path: Path) -> Response:
 
 @app.route("/api/projects/<pid>/audio")
 def api_audio(pid):
+    p = load_proj(pid)
+    if request.args.get("playback") == "1" or not (p and p.get("sep_source")):
+        hq = _ensure_hq_original(pid, p)
+        if hq.exists():
+            return _send_audio_range(hq)
+    if p and p.get("sep_source"):
+        ss = p["sep_source"]
+        if ss.get("model") and ss.get("stem"):
+            hq_sep = _sep_file_hq(pid, ss["model"], ss["stem"])
+            if hq_sep.exists():
+                return _send_audio_range(hq_sep)
+        elif ss.get("track"):
+            hq_tr = _track_file_hq(pid, ss["track"])
+            if hq_tr.exists():
+                return _send_audio_range(hq_tr)
     wav = UPLOAD_DIR / f"{pid}.wav"
     if not wav.exists(): return jsonify({"error":"Нет аудио"}), 404
     return _send_audio_range(wav)
@@ -1996,15 +2058,16 @@ def api_audio_variant_file(pid, variant):
         return jsonify({"error": "Проект не найден"}), 404
 
     if variant == "original":
-        f = UPLOAD_DIR / f"{pid}_original.wav"
+        f = _ensure_hq_original(pid, p)
     elif variant.startswith("track:"):
         track_id = variant.split(":", 1)[1]
-        f = _track_file(pid, track_id)
+        hq_tr = _track_file_hq(pid, track_id)
+        f = hq_tr if hq_tr.exists() else _track_file(pid, track_id)
     elif ":" in variant:
         model, stem = variant.split(":", 1)
         if stem not in ("vocals", "no_vocals"):
             return jsonify({"error": "Неверный stem"}), 400
-        f = _sep_file(pid, model, stem)
+        f = _sep_file_hq(pid, model, stem)
     else:
         return jsonify({"error": "Неверный вариант"}), 400
 
@@ -2031,6 +2094,9 @@ def api_set_active_audio_variant(pid):
 def _track_file(pid: str, track_id: str) -> Path:
     return UPLOAD_DIR / f"{pid}_track_{track_id}.wav"
 
+def _track_file_hq(pid: str, track_id: str) -> Path:
+    return UPLOAD_DIR / f"{pid}_track_{track_id}_hq.wav"
+
 @app.route("/api/projects/<pid>/tracks", methods=["POST"])
 def api_upload_track(pid):
     """Upload an extra audio track for this project. Accepts audio OR video —
@@ -2053,8 +2119,13 @@ def api_upload_track(pid):
     raw = UPLOAD_DIR / f"{pid}_track_{track_id}_raw{suf}"
     f.save(str(raw))
     dst = _track_file(pid, track_id)
+    dst_hq = _track_file_hq(pid, track_id)
     try:
         extract_audio(raw, dst)
+        try:
+            extract_audio_hq(raw, dst_hq)
+        except Exception as _hq_e:
+            print(f"[TRACK] HQ extract fallback: {_hq_e}")
     except Exception as e:
         raw.unlink(missing_ok=True)
         return jsonify({"error": f"Ошибка обработки: {e}"}), 500
@@ -2089,6 +2160,7 @@ def api_delete_track(pid, track_id):
 
     save_proj(p)
     _track_file(pid, track_id).unlink(missing_ok=True)
+    _track_file_hq(pid, track_id).unlink(missing_ok=True)
     return jsonify({"ok": True})
 
 @app.route("/api/projects/<pid>/tracks/<track_id>/use_as_audio", methods=["POST"])
@@ -2125,9 +2197,15 @@ def api_video(pid):
     rh = request.headers.get("Range")
     if rh and "bytes=" in rh:
         try:
-            parts = rh.replace("bytes=", "").split("-")
-            b1 = int(parts[0]) if parts[0].strip() else 0
-            b2 = int(parts[1]) if len(parts) > 1 and parts[1].strip() else (fs - 1)
+            spec = rh.replace("bytes=", "").split(",")[0].strip()
+            parts = spec.split("-")
+            if not parts[0].strip() and len(parts) > 1 and parts[1].strip():
+                suffix = int(parts[1].strip())
+                b1 = max(0, fs - suffix)
+                b2 = fs - 1
+            else:
+                b1 = int(parts[0]) if parts[0].strip() else 0
+                b2 = int(parts[1]) if len(parts) > 1 and parts[1].strip() else (fs - 1)
             b2 = min(b2, fs - 1)
             if b1 >= fs or b1 > b2 or b1 < 0:
                 resp = Response(status=416)
@@ -3332,7 +3410,7 @@ def exp_archive_save(pid):
 def api_separated_save(pid, model, stem):
     if stem not in ("vocals", "no_vocals"):
         return jsonify({"error":"Неверный stem"}), 400
-    f = _sep_file(pid, model, stem)
+    f = _sep_file_hq(pid, model, stem)
     if not f.exists():
         return jsonify({"error":"Файл не найден — запустите обработку"}), 404
     p = load_proj(pid); proj_name = p["name"] if p else pid
@@ -3356,7 +3434,7 @@ def api_separated_save_video(pid, model, stem):
     if not p.get("has_video"):
         return jsonify({"error": "У проекта нет видео"}), 400
 
-    audio_wav = _sep_file(pid, model, stem)
+    audio_wav = _sep_file_hq(pid, model, stem)
     if not audio_wav.exists():
         return jsonify({"error": "Обработанное аудио не найдено — запустите разделение"}), 404
 
@@ -4382,8 +4460,16 @@ def api_youtube_download():
                 vid_dst = UPLOAD_DIR / f"{proj_pid}_video{dl_ext}"
                 shutil.copy2(str(src_file), str(vid_dst))
                 extract_audio(vid_dst, wav_path)
+                try:
+                    extract_audio_hq(vid_dst, _hq_original_path(proj_pid))
+                except Exception as _hq_e:
+                    print(f"[YTDLP] HQ extract fallback: {_hq_e}")
             else:
                 extract_audio(src_file, wav_path)
+                try:
+                    extract_audio_hq(src_file, _hq_original_path(proj_pid))
+                except Exception as _hq_e:
+                    print(f"[YTDLP] HQ extract fallback: {_hq_e}")
             try:
                 shutil.copy2(str(wav_path), str(UPLOAD_DIR / f"{proj_pid}_original.wav"))
             except Exception:
@@ -4631,6 +4717,10 @@ def api_hub_upload():
         wav_path = UPLOAD_DIR / f"{pid}.wav"
         extract_audio(raw_path, wav_path)
         try:
+            extract_audio_hq(raw_path, _hq_original_path(pid))
+        except Exception as _hq_e:
+            print(f"[HUB UPLOAD] HQ extract fallback: {_hq_e}")
+        try:
             shutil.copy2(str(wav_path), str(UPLOAD_DIR / f"{pid}_original.wav"))
         except Exception:
             pass
@@ -4759,7 +4849,7 @@ def api_hub_save_sep(pid):
     results = []
 
     if save_wav:
-        f_wav = _sep_file(pid, model, stem)
+        f_wav = _sep_file_hq(pid, model, stem)
         if not f_wav.exists():
             return jsonify({"error": f"{stem}.wav не найден — запустите разделение"}), 404
         dst = _save_to_hub_folder(folder_name, f"{label}.wav", src_path=f_wav, base_dir=base_dir)
@@ -4768,7 +4858,7 @@ def api_hub_save_sep(pid):
     if save_video:
         if not p.get("has_video"):
             return jsonify({"error": "Исходный файл — аудио, нет видео"}), 400
-        audio_wav = _sep_file(pid, model, stem)
+        audio_wav = _sep_file_hq(pid, model, stem)
         if not audio_wav.exists():
             return jsonify({"error": "Разделённое аудио не найдено"}), 404
         video_ext = p.get("video_ext", ".mp4")
@@ -4983,6 +5073,10 @@ def _find_best_vocals(pid: str) -> Path | None:
 def _sep_file(pid: str, model: str, stem: str) -> Path:
     return _sep_out_dir(pid, model) / f"{stem}.wav"
 
+def _sep_file_hq(pid: str, model: str, stem: str) -> Path:
+    hq = _sep_out_dir(pid, model) / f"{stem}_hq.wav"
+    return hq if hq.exists() else _sep_file(pid, model, stem)
+
 def _is_sep_done(pid: str, model: str, operation: str) -> bool:
     stems = _op_stems(operation)
     return all(_sep_file(pid, model, s).exists() for s in stems)
@@ -5012,6 +5106,10 @@ def _do_separate(pid: str, model: str, operation: str):
             if c.exists():
                 source = c
                 is_video_source = True
+        if source is None:
+            hq_wav = _hq_original_path(pid)
+            if hq_wav.exists():
+                source = hq_wav
         if source is None:
             orig_wav = UPLOAD_DIR / f"{pid}_original.wav"
             if orig_wav.exists():
@@ -5159,10 +5257,20 @@ def _do_separate(pid: str, model: str, operation: str):
                 src_stem = matches[0] if matches else None
 
             if src_stem and src_stem.exists():
+                dst_hq = final_dir / (stem + "_hq.wav")
                 dst = final_dir / (stem + ".wav")
-                # ВАЖНО: UVR5 пишет WAV в 44.1кГц, тогда как load_wav() и
-                # транскрибация во всём приложении работают с 16кГц моно WAV.
-                # Ресемплируем здесь, чтобы любой потребитель получал 16кГц моно.
+                # Сохраняем 44.1кГц стерео для чистого прослушивания и экспорта,
+                # а также 16кГц моно для транскрибации (load_wav / Whisper / wav2vec2).
+                try:
+                    (ffmpeg.input(str(src_stem))
+                           .output(str(dst_hq), acodec="pcm_s16le", ac=2, ar=44100, loglevel="error")
+                           .overwrite_output().run())
+                except Exception as _hq_err:
+                    print(f"[SEP] Сохранение HQ {stem}_hq.wav не удалось ({_hq_err})", flush=True)
+                    try:
+                        shutil.copy2(str(src_stem), str(dst_hq))
+                    except Exception:
+                        pass
                 try:
                     (ffmpeg.input(str(src_stem))
                            .output(str(dst), acodec="pcm_s16le", ac=1, ar=16000, loglevel="error")
@@ -5292,12 +5400,10 @@ def api_separate_status(pid):
 def api_separated_file(pid, model, stem):
     if stem not in ("vocals", "no_vocals"):
         return jsonify({"error": "Неверный stem"}), 400
-    f = _sep_file(pid, model, stem)
+    f = _sep_file_hq(pid, model, stem)
     if not f.exists():
         return jsonify({"error": "Файл не найден — запустите обработку"}), 404
-    return send_file(str(f), mimetype="audio/wav",
-                     as_attachment=False,
-                     download_name=f"{stem}.wav")
+    return _send_audio_range(f)
 
 
 @app.route("/api/projects/<pid>/reset_transcribe_source", methods=["POST"])
@@ -5450,13 +5556,50 @@ def api_separated_download(pid, model, stem):
     proj_name = p["name"] if p else pid
     if stem not in ("vocals", "no_vocals"):
         return jsonify({"error": "Неверный stem"}), 400
-    f = _sep_file(pid, model, stem)
+    f = _sep_file_hq(pid, model, stem)
     if not f.exists():
         return jsonify({"error": "Файл не найден"}), 404
     label = "голос" if stem == "vocals" else "без_голоса"
     name  = f"{proj_name}_{label}.wav"
     return send_file(str(f), mimetype="audio/wav",
                      as_attachment=True, download_name=name)
+
+
+@app.route("/api/eyedropper/pixel")
+def api_eyedropper_pixel():
+    """Read pixel color at screen coordinates (or current Windows cursor) for
+    the custom eyedropper when WebView2 disables native EyeDropper."""
+    try:
+        x_arg = request.args.get("x")
+        y_arg = request.args.get("y")
+        if x_arg is not None and y_arg is not None:
+            x, y = int(float(x_arg)), int(float(y_arg))
+        else:
+            import ctypes, ctypes.wintypes as wt
+            pt = wt.POINT()
+            ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+            x, y = pt.x, pt.y
+
+        try:
+            from PIL import ImageGrab
+            img = ImageGrab.grab(bbox=(x, y, x + 1, y + 1), all_screens=True)
+            r, g, b = img.getpixel((0, 0))[:3]
+            return jsonify({"ok": True, "hex": f"#{r:02x}{g:02x}{b:02x}", "x": x, "y": y})
+        except Exception:
+            import ctypes
+            u32 = ctypes.windll.user32
+            g32 = ctypes.windll.gdi32
+            hdc = u32.GetDC(0)
+            col = g32.GetPixel(hdc, x, y)
+            u32.ReleaseDC(0, hdc)
+            if col != -1 and col != 0xFFFFFFFF:
+                r = col & 0xFF
+                g = (col >> 8) & 0xFF
+                b = (col >> 16) & 0xFF
+                return jsonify({"ok": True, "hex": f"#{r:02x}{g:02x}{b:02x}", "x": x, "y": y})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
+    return jsonify({"ok": False, "error": "unavailable"})
 
 
 # ─────────────────────────────────────────────────────────────────────────────

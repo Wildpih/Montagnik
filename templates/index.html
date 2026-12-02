@@ -180,10 +180,18 @@ body{
 .char-inp:hover{border-color:var(--border2);background:var(--bg3)}
 .char-inp:focus{border-color:var(--accent);background:var(--bg3)}
 .char-inp::placeholder{color:var(--text3);font-weight:400;font-style:italic}
-.char-color-inp{width:18px;height:18px;padding:0;border:1px solid var(--border2);border-radius:50%;background:transparent;cursor:pointer;flex-shrink:0;overflow:hidden;-webkit-appearance:none;appearance:none;box-shadow:0 1px 3px rgba(0,0,0,.5)}
-.char-color-inp::-webkit-color-swatch-wrapper{padding:0;border-radius:50%}
-.char-color-inp::-webkit-color-swatch{border:none;border-radius:50%;box-shadow:inset 0 1px 2px rgba(255,255,255,.35),inset 0 -1px 2px rgba(0,0,0,.25)}
-.char-color-inp:disabled{opacity:.2;cursor:not-allowed}
+.char-color-btn{width:18px;height:18px;padding:0;border:1.5px solid var(--border2);border-radius:50%;background:#8b92a8;cursor:pointer;flex-shrink:0;box-shadow:inset 0 1px 2px rgba(255,255,255,.35),0 1px 3px rgba(0,0,0,.5);transition:transform .1s,border-color .1s}
+.char-color-btn:hover:not(:disabled){transform:scale(1.15);border-color:var(--accent)}
+.char-color-btn:disabled{opacity:.2;cursor:not-allowed}
+#color-picker-pop{position:fixed;z-index:9000;width:228px;background:var(--bg2);border:1px solid var(--border2);border-radius:10px;padding:10px;box-shadow:0 12px 32px rgba(0,0,0,.6);display:none;flex-direction:column;gap:8px}
+#color-picker-pop.open{display:flex}
+.cp-swatches{display:flex;flex-wrap:wrap;gap:5px}
+.cp-sw{width:18px;height:18px;border-radius:50%;border:1px solid rgba(255,255,255,.22);cursor:pointer;transition:transform .1s}
+.cp-sw:hover{transform:scale(1.18)}
+.cp-hex{flex:1;min-width:0;background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:4px 7px;color:var(--text);font-family:var(--mono);font-size:11px;outline:none}
+.cp-hex:focus{border-color:var(--accent)}
+#eyedropper-overlay{position:fixed;inset:0;z-index:99999;cursor:crosshair;display:none;background:rgba(0,0,0,0.01)}
+#eyedropper-pill{position:fixed;pointer-events:none;z-index:100000;display:none;align-items:center;gap:7px;padding:5px 10px;border-radius:20px;background:var(--bg2);border:1px solid var(--border2);box-shadow:0 6px 20px rgba(0,0,0,.55);font-size:11px;color:var(--text);white-space:nowrap}
 .txt-cell{min-width:240px}
 .txt-disp{line-height:1.6;cursor:text;border-radius:5px;padding:2px 5px;border:1px solid transparent;transition:.1s;min-height:24px;white-space:pre-wrap}
 .txt-disp:hover{border-color:var(--border2)}
@@ -549,10 +557,10 @@ body{
             <div id="audio-panel" class="hidden">
               <div style="font-size:36px;opacity:.2;margin-bottom:8px">🎵</div>
               <div id="p-fname" style="font-size:11px;font-weight:600;color:var(--text2);text-align:center;padding:0 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:100%"></div>
-              <div style="display:flex;align-items:center;gap:8px;width:100%;padding:0 12px">
+              <div style="display:flex;align-items:center;gap:8px;width:100%;padding:0 12px;flex-wrap:wrap">
                 <button class="btn btn-ghost btn-sm" id="btn-play-g" onclick="togglePlay()">▶</button>
                 <div class="p-time" id="p-cur">00:00:00</div>
-                <div class="scrubber" id="scrubber" onclick="onScrub(event)" style="flex:1;position:relative">
+                <div class="scrubber" id="scrubber" style="flex:1;min-width:90px;position:relative">
                   <div id="scr-fill" style="width:0%"></div>
                   <div id="scr-thumb" style="left:0%"></div>
                   <div id="scr-mark" style="display:none;position:absolute;top:0;bottom:0;width:3px;background:var(--amber);box-shadow:0 0 8px var(--amber);border-radius:1px;z-index:3;pointer-events:none"></div>
@@ -588,7 +596,9 @@ body{
             <div id="video-panel" class="hidden">
               <video id="vid-el" controls preload="auto"
                 ontimeupdate="onVidTimeUpdate()"
-                onplay="onVidPlay()" onpause="onVidPause()" onseeked="onVidSeeked()">
+                onplay="onVidPlay()" onpause="onVidPause()"
+                onseeking="onVidSeeking()" onseeked="onVidSeeked()"
+                onvolumechange="onVidVolumeChange()">
               </video>
             </div>
             <div id="empty-panel">
@@ -1042,6 +1052,26 @@ body{
   </div>
 </div>
 
+<div id="color-picker-pop">
+  <div id="cp-proj-wrap" style="display:none">
+    <div style="font-size:10px;color:var(--text3);margin-bottom:4px;font-weight:700">Цвета в проекте</div>
+    <div class="cp-swatches" id="cp-proj-swatches"></div>
+  </div>
+  <div class="cp-swatches" id="cp-palette"></div>
+  <canvas id="cp-sv-canvas" width="206" height="106" style="border-radius:6px;cursor:crosshair;border:1px solid var(--border)"></canvas>
+  <input type="range" id="cp-hue" min="0" max="360" value="220" style="width:100%;height:12px;cursor:pointer;accent-color:var(--accent)">
+  <div style="display:flex;align-items:center;gap:6px">
+    <div id="cp-preview" style="width:22px;height:22px;border-radius:50%;border:1px solid var(--border2);flex-shrink:0"></div>
+    <input type="text" class="cp-hex" id="cp-hex-inp" maxlength="7" placeholder="#8b92a8">
+    <button type="button" class="btn btn-ghost btn-sm" id="cp-eyedrop-btn" onclick="startCustomEyedropper()" title="Взять цвет пипеткой с экрана или видео" style="padding:4px 8px;font-size:11px;white-space:nowrap">💧 Пипетка</button>
+  </div>
+</div>
+<div id="eyedropper-overlay"></div>
+<div id="eyedropper-pill">
+  <span id="ed-pill-dot" style="width:12px;height:12px;border-radius:50%;border:1px solid #fff;background:#8b92a8;display:inline-block"></span>
+  <span id="ed-pill-txt">💧 Кликните для выбора цвета · Esc — отмена</span>
+</div>
+
 <div id="toasts"></div>
 
 <script>
@@ -1439,7 +1469,7 @@ function setAudioMode(proj){
   document.getElementById('audio-panel').classList.remove('hidden');
   document.getElementById('video-panel').classList.add('hidden');
   document.getElementById('empty-panel').classList.add('hidden');
-  aud.src=`/api/projects/${proj.id}/audio?t=${Date.now()}`;
+  aud.src=`/api/projects/${proj.id}/audio?playback=1&t=${Date.now()}`;
   aud.muted=false; aud.volume=parseFloat(document.getElementById('vol-slider')?.value||'1');
   aud.load();
   document.getElementById('p-fname').textContent=proj.audio_file||'—';
@@ -1452,14 +1482,10 @@ function setVideoMode(proj){
   document.getElementById('audio-panel').classList.add('hidden');
   document.getElementById('empty-panel').classList.add('hidden');
   vid.src=`/api/projects/${proj.id}/video?t=${Date.now()}`;
-  // Звук видео НЕ проигрываем напрямую из <video>: у части файлов встроенная
-  // аудиодорожка использует кодек (AC-3/EAC-3/DTS и т.п.), который движок
-  // WebView2 не умеет декодировать — видео идёт, а звука нет. Поэтому здесь
-  // <video> всегда без звука, а реальный звук всегда даёт извлечённый WAV
-  // через <audio> (тот же механизм, что уже надёжно работает для "только
-  // голос"/"без голоса"/доп. дорожек), синхронизированный по времени.
+  // Звук видео проигрываем через <audio> (44.1 кГц стерео PCM извлечённый WAV),
+  // чтобы работали любые кодеки (AC-3/EAC-3/DTS) и переключение дорожек без эха.
   vid.muted=true; vid.volume=0.8; vid.preload='auto'; vid.load();
-  aud.src=`/api/projects/${proj.id}/audio?t=${Date.now()}`;
+  aud.src=`/api/projects/${proj.id}/audio?playback=1&t=${Date.now()}`;
   aud.muted=false; aud.volume=parseFloat(document.getElementById('vol-slider')?.value||'1');
   aud.load();
   document.getElementById('p-fname').textContent=proj.audio_file||'—';
@@ -1483,7 +1509,7 @@ async function loadAudioVariants(pid){
     // Восстанавливаем реально проигрываемую дорожку по сохранённому выбору
     // (раньше плеер всегда грузил дефолтный /audio, а сохранённый
     // "активный вариант" был лишь подсвечен в баре, но не проигрывался)
-    if(_activeVariant && _audioVariants.some(v=>v.key===_activeVariant)){
+    if(_activeVariant && _activeVariant!=='original' && _audioVariants.some(v=>v.key===_activeVariant)){
       _applyVideoAudioRouting();
       aud.src=`/api/projects/${pid}/audio_variant/${encodeURIComponent(_activeVariant)}?t=${Date.now()}`;
       aud.load();
@@ -1591,6 +1617,9 @@ async function switchAudioVariant(pid, variantKey){
   aud.src=`/api/projects/${pid}/audio_variant/${encodeURIComponent(variantKey)}?t=${Date.now()}`;
   aud.load();
   aud.addEventListener('loadedmetadata', function onMeta(){
+    _suppressSeekSync = true;
+    clearTimeout(_seekTimeout);
+    _seekTimeout = setTimeout(()=>{ _suppressSeekSync=false; }, 1200);
     aud.currentTime=Math.min(t, aud.duration||t);
     if(wasPlaying) aud.play().catch(()=>{});
   }, {once:true});
@@ -1631,30 +1660,78 @@ function _doHighlight(t){
 }
 let _suppressSeekSync=false;
 let _seekTimeout=null;
+let _programmaticTargetTime=null;
+let _programmaticResetTimer=null;
+let _userSeekingVid=false;
+
+function _setVidTime(t){
+  if(!vid || !isFinite(t)) return;
+  if(Math.abs(vid.currentTime - t) < 0.05) return;
+  _programmaticTargetTime = t;
+  clearTimeout(_programmaticResetTimer);
+  _programmaticResetTimer = setTimeout(()=>{ _programmaticTargetTime = null; }, 600);
+  vid.currentTime = t;
+}
+
+function onVidVolumeChange(){
+  if(!_vidIsActive) return;
+  if(!vid.muted){
+    const vol = vid.volume;
+    vid.muted = true;
+    const vs = document.getElementById('vol-slider');
+    if(vs) vs.value = vol;
+    setVolume(vol);
+  }
+}
 
 function onVidTimeUpdate(){
   if(!_vidIsActive||!vid.duration) return;
-  // Мастер-часы — звук (<audio>). Если аудио в процессе перемотки (seeking)
-  // или буферизации, не дёргаем видео к промежуточному времени, чтобы
-  // исключить пропадание первых 0.5с звука.
-  if(aud.seeking) return;
+  if(_userSeekingVid || vid.seeking || aud.seeking) return;
   const t=aud.currentTime;
-  if(!_suppressSeekSync && !vid.seeking && Math.abs(vid.currentTime-t)>0.4) vid.currentTime=t;
+  if(!_suppressSeekSync && Math.abs(vid.currentTime-t)>0.4) _setVidTime(t);
   if(_segStop!==null && t>=_segStop){ vid.pause(); aud.pause(); _segStop=null; }
   _doHighlight(t);
 }
-function onVidPlay(){ if(_vidIsActive && aud.paused) aud.play().catch(()=>{}); }
+function onVidPlay(){
+  if(!_vidIsActive) return;
+  if(Math.abs(vid.currentTime - aud.currentTime) > 0.12 && !aud.seeking){
+    aud.currentTime = Math.min(vid.currentTime, aud.duration || vid.currentTime);
+  }
+  if(aud.paused) aud.play().catch(()=>{});
+}
 function onVidPause(){
   if(!_vidIsActive) return;
   if(!aud.paused) aud.pause();
   document.querySelectorAll('.seg-row.playing').forEach(r=>r.classList.remove('playing'));
   _lastActiveRowId=null;
 }
+function onVidSeeking(){
+  if(!_vidIsActive) return;
+  if(_programmaticTargetTime !== null && Math.abs(vid.currentTime - _programmaticTargetTime) < 0.25) return;
+  _programmaticTargetTime = null;
+  _userSeekingVid = true;
+  _suppressSeekSync = true;
+  _segStop = null;
+  clearTimeout(_seekTimeout);
+}
 function onVidSeeked(){
-  if(_vidIsActive){
-    if(!aud.seeking) _suppressSeekSync=false;
-    _lastActiveRowId=null;
+  if(!_vidIsActive) return;
+  if(_programmaticTargetTime !== null && Math.abs(vid.currentTime - _programmaticTargetTime) < 0.25){
+    _programmaticTargetTime = null;
+    clearTimeout(_programmaticResetTimer);
+    if(!aud.seeking && !_userSeekingVid) _suppressSeekSync = false;
+    _lastActiveRowId = null;
+    return;
   }
+  _programmaticTargetTime = null;
+  const targetT = Math.min(vid.currentTime, aud.duration || vid.currentTime);
+  _suppressSeekSync = true;
+  _userSeekingVid = false;
+  clearTimeout(_seekTimeout);
+  _seekTimeout = setTimeout(()=>{ _suppressSeekSync=false; }, 1500);
+  if(isFinite(targetT)) aud.currentTime = targetT;
+  _doHighlight(targetT);
+  _lastActiveRowId = null;
 }
 function setVolume(v){
   v=parseFloat(v); aud.volume=v;
@@ -1715,8 +1792,46 @@ function initAudioEvents(){
     }
   });
   aud.addEventListener('seeked', ()=>{
+    clearTimeout(_seekTimeout);
     _suppressSeekSync = false;
+    _userSeekingVid = false;
   });
+
+  const scr = document.getElementById('scrubber');
+  if(scr){
+    let _scrubDragging = false;
+    const applyScrub = (ev, commitAudio) => {
+      _segStop = null;
+      if(!aud.duration) return;
+      const r = scr.getBoundingClientRect();
+      const pct = Math.max(0, Math.min(1, (ev.clientX - r.left) / (r.width || 1)));
+      document.getElementById('scr-fill').style.width = (pct * 100) + '%';
+      document.getElementById('scr-thumb').style.left = (pct * 100) + '%';
+      document.getElementById('p-cur').textContent = fmtS(pct * aud.duration);
+      if(commitAudio){
+        _suppressSeekSync = true;
+        clearTimeout(_seekTimeout);
+        _seekTimeout = setTimeout(()=>{ _suppressSeekSync=false; }, 1500);
+        aud.currentTime = pct * aud.duration;
+        if(_vidIsActive) _setVidTime(aud.currentTime);
+        _doHighlight(aud.currentTime);
+      }
+    };
+    scr.addEventListener('mousedown', (ev)=>{
+      if(ev.button !== 0) return;
+      _scrubDragging = true;
+      applyScrub(ev, true);
+    });
+    document.addEventListener('mousemove', (ev)=>{
+      if(!_scrubDragging) return;
+      applyScrub(ev, false);
+    });
+    document.addEventListener('mouseup', (ev)=>{
+      if(!_scrubDragging) return;
+      _scrubDragging = false;
+      applyScrub(ev, true);
+    });
+  }
 }
 
 function togglePlay(){
@@ -1744,13 +1859,13 @@ function togglePlay(){
 function onScrub(e){
   _segStop = null; // сброс при перемотке
   const r = e.currentTarget.getBoundingClientRect();
-  const pct = (e.clientX - r.left) / r.width;
+  const pct = Math.max(0, Math.min(1, (e.clientX - r.left) / (r.width || 1)));
   if(aud.duration){
     _suppressSeekSync = true;
     clearTimeout(_seekTimeout);
     _seekTimeout = setTimeout(()=>{ _suppressSeekSync=false; }, 1500);
     aud.currentTime = pct * aud.duration;
-    if(cur && cur.has_video) vid.currentTime = aud.currentTime;
+    if(cur && cur.has_video) _setVidTime(aud.currentTime);
   }
 }
 
@@ -1762,11 +1877,12 @@ function playSeg(id){
   // и гарантирует, что декодер успеет выдать звук с самого первого слога без задержки
   const startT = Math.max(0, s.start - 0.08);
   _suppressSeekSync = true;
+  _userSeekingVid = false;
   clearTimeout(_seekTimeout);
   _seekTimeout = setTimeout(()=>{ _suppressSeekSync=false; }, 1500);
 
   if(_vidIsActive){
-    vid.currentTime = startT;
+    _setVidTime(startT);
     aud.currentTime = startT;
     vid.play().catch(()=>{});
     aud.play().catch(()=>{});
@@ -2081,10 +2197,11 @@ function rowHtml(s){
     <td><input type="checkbox" class="seg-cb" ${chk} onchange="onCb('${s.id}',this)"></td>
     <td class="char-cell"><div class="char-cell-inner">
       <input class="char-inp" list="char-suggest-list" value="${char}" placeholder="имя..."
-        onfocus="fillCharSuggestions('${s.id}')" onblur="onChar('${s.id}',this.value)" onkeydown="if(event.key==='Enter')this.blur()">
-      <input type="color" class="char-color-inp" value="${charColor||'#8b92a8'}"
-        onchange="onCharColor('${escAttr(s.character||'')}',this.value)"
-        ${s.character?'':'disabled'} title="${s.character?'Цвет персонажа (одинаковое имя — один цвет)':'Сначала укажите имя персонажа'}">
+        onfocus="fillCharSuggestions('${s.id}')" oninput="onCharInput('${s.id}',this.value)"
+        onblur="onChar('${s.id}',this.value)" onkeydown="if(event.key==='Enter')this.blur()">
+      <button type="button" class="char-color-btn" style="background:${charColor||'#8b92a8'}"
+        onclick="openCharColorPicker('${s.id}',this,event)"
+        ${s.character?'':'disabled'} title="${s.character?'Цвет персонажа и пипетка (одинаковое имя — один цвет)':'Сначала укажите имя персонажа'}"></button>
     </div></td>
     <td class="ts-cell"><input class="ts-inp" value="${s.start_ts}" onblur="onTs('${s.id}','start',this.value)" onkeydown="if(event.key==='Enter')this.blur()"></td>
     <td class="ts-cell"><input class="ts-inp" value="${s.end_ts}" onblur="onTs('${s.id}','end',this.value)" onkeydown="if(event.key==='Enter')this.blur()"></td>
@@ -2130,12 +2247,24 @@ function rowHtmlReadonly(s){
 }
 // Одинарные кавычки в имени сломали бы onclick/onchange-атрибут — экранируем отдельно от escH (там экранируются только HTML-спецсимволы, не кавычки внутри JS-строки)
 function escAttr(s){return String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'")}
-async function onCharColor(name,color){
+let _cpSaveTimer=null;
+async function onCharColor(name,color,rerender=true){
   if(!name)return;
   cur.character_colors=cur.character_colors||{};
   cur.character_colors[name]=color;
-  await saveProjRemote();
-  renderSegments(); // подхватить цвет во всех строках с этим же именем
+  document.querySelectorAll('.seg-row').forEach(row=>{
+    const inp=row.querySelector('.char-inp');
+    const btn=row.querySelector('.char-color-btn');
+    if(inp && btn && inp.value.trim()===name){ btn.style.background=color; }
+  });
+  if(rerender){
+    clearTimeout(_cpSaveTimer);
+    await saveProjRemote();
+    renderSegments();
+  } else {
+    clearTimeout(_cpSaveTimer);
+    _cpSaveTimer=setTimeout(()=>{ saveProjRemote(); }, 350);
+  }
 }
 // ── Главы / оглавление ──────────────────────────────────────────────────
 // Хранится прямо на реплике, перед которой должна показываться глава
@@ -2190,22 +2319,268 @@ async function onTs(id,field,val){
   const sec=ts2sec(val);if(sec===null||isNaN(sec)){toast('Неверный формат времени','err');return;}
   s[field]=sec;s[field+'_ts']=s2ts(sec);await saveProjRemote();
 }
+function onCharInput(id,val){
+  const btn=document.querySelector(`tr[data-id="${id}"] .char-color-btn`);
+  if(!btn) return;
+  const trimmed=val.trim();
+  const c=trimmed?(cur?.character_colors?.[trimmed]||''):'';
+  btn.style.background=c||'#8b92a8';
+  btn.disabled=!trimmed;
+  btn.title=trimmed?'Цвет персонажа и пипетка (одинаковое имя — один цвет)':'Сначала укажите имя персонажа';
+}
+
 async function onChar(id,val){
   const s=cur.segments.find(x=>x.id===id);if(!s)return;
   if(s.character===val)return;
   s.character=val;
-  // Точечно обновляем только цветовой свотч этой строки, а не всю таблицу —
-  // полная перерисовка на длинных транскрипциях давала заметный лаг и на
-  // секунду блокировала переход к следующей реплике.
-  const colorInp=document.querySelector(`tr[data-id="${id}"] .char-color-inp`);
-  if(colorInp){
+  const colorBtn=document.querySelector(`tr[data-id="${id}"] .char-color-btn`);
+  if(colorBtn){
     const c=val?(cur.character_colors?.[val]||''):'';
-    colorInp.value=c||'#8b92a8';
-    colorInp.disabled=!val;
-    colorInp.title=val?'Цвет персонажа (одинаковое имя — один цвет)':'Сначала укажите имя персонажа';
-    colorInp.setAttribute('onchange',`onCharColor('${escAttr(val)}',this.value)`);
+    colorBtn.style.background=c||'#8b92a8';
+    colorBtn.disabled=!val;
+    colorBtn.title=val?'Цвет персонажа и пипетка (одинаковое имя — один цвет)':'Сначала укажите имя персонажа';
   }
   await saveProjRemote();
+}
+
+// ── Custom Color Picker & Eyedropper (works cleanly in WebView2 & browsers) ──
+const _CP_PALETTE=['#ef4444','#f97316','#f59e0b','#eab308','#84cc16','#22c55e','#14b8a6','#06b6d4','#3b82f6','#6366f1','#8b5cf6','#a855f7','#ec4899','#f43f5e','#ffffff','#94a3b8','#64748b','#334155'];
+let _cpTargetChar='', _cpHue=220, _cpS=0.6, _cpV=0.85, _cpInit=false;
+
+function _hsvToHex(h,s,v){
+  const c=v*s, x=c*(1-Math.abs((h/60)%2-1)), m=v-c;
+  let r=0,g=0,b=0;
+  if(h<60){r=c;g=x;}else if(h<120){r=x;g=c;}else if(h<180){g=c;b=x;}
+  else if(h<240){g=x;b=c;}else if(h<300){r=x;b=c;}else{r=c;b=x;}
+  const h2=v=>Math.round((v+m)*255).toString(16).padStart(2,'0');
+  return '#'+h2(r)+h2(g)+h2(b);
+}
+function _hexToHsv(hex){
+  const m=/^#?([0-9a-f]{6})$/i.exec(hex||'');
+  if(!m)return [220,0.5,0.7];
+  const n=parseInt(m[1],16);
+  const r=((n>>16)&255)/255, g=((n>>8)&255)/255, b=(n&255)/255;
+  const mx=Math.max(r,g,b), mn=Math.min(r,g,b), d=mx-mn;
+  let h=0;
+  if(d){
+    if(mx===r)h=60*(((g-b)/d)%6);
+    else if(mx===g)h=60*((b-r)/d+2);
+    else h=60*((r-g)/d+4);
+  }
+  if(h<0)h+=360;
+  return [h, mx?d/mx:0, mx];
+}
+function _drawSvCanvas(){
+  const cv=document.getElementById('cp-sv-canvas');if(!cv)return;
+  const ctx=cv.getContext('2d'), w=cv.width, h=cv.height;
+  ctx.fillStyle=`hsl(${_cpHue}, 100%, 50%)`;
+  ctx.fillRect(0,0,w,h);
+  const wg=ctx.createLinearGradient(0,0,w,0);
+  wg.addColorStop(0,'rgba(255,255,255,1)');wg.addColorStop(1,'rgba(255,255,255,0)');
+  ctx.fillStyle=wg;ctx.fillRect(0,0,w,h);
+  const bg=ctx.createLinearGradient(0,0,0,h);
+  bg.addColorStop(0,'rgba(0,0,0,0)');bg.addColorStop(1,'rgba(0,0,0,1)');
+  ctx.fillStyle=bg;ctx.fillRect(0,0,w,h);
+  const cx=Math.max(2,Math.min(w-2,_cpS*w)), cy=Math.max(2,Math.min(h-2,(1-_cpV)*h));
+  ctx.beginPath();ctx.arc(cx,cy,5,0,Math.PI*2);ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();
+  ctx.beginPath();ctx.arc(cx,cy,6,0,Math.PI*2);ctx.strokeStyle='#000';ctx.lineWidth=1;ctx.stroke();
+}
+function _setCpColorPreview(hex, applyNow){
+  const prev=document.getElementById('cp-preview');
+  const inp=document.getElementById('cp-hex-inp');
+  if(prev) prev.style.background=hex;
+  if(inp && document.activeElement!==inp) inp.value=hex;
+  if(applyNow && _cpTargetChar){
+    onCharColor(_cpTargetChar, hex, false);
+  }
+}
+function _initColorPicker(){
+  if(_cpInit) return; _cpInit=true;
+  const pal=document.getElementById('cp-palette');
+  pal.innerHTML=_CP_PALETTE.map(c=>`<span class="cp-sw" style="background:${c}" title="${c}" onclick="pickCpSwatch('${c}')"></span>`).join('');
+  const hue=document.getElementById('cp-hue');
+  hue.style.background='linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)';
+  hue.addEventListener('input',()=>{
+    _cpHue=parseFloat(hue.value)||0;
+    _drawSvCanvas();
+    _setCpColorPreview(_hsvToHex(_cpHue,_cpS,_cpV), true);
+  });
+  const cv=document.getElementById('cp-sv-canvas');
+  let drag=false;
+  const pickSv=(ev)=>{
+    const r=cv.getBoundingClientRect();
+    _cpS=Math.max(0,Math.min(1,(ev.clientX-r.left)/r.width));
+    _cpV=Math.max(0,Math.min(1,1-(ev.clientY-r.top)/r.height));
+    _drawSvCanvas();
+    _setCpColorPreview(_hsvToHex(_cpHue,_cpS,_cpV), true);
+  };
+  cv.addEventListener('mousedown',(ev)=>{drag=true;pickSv(ev);});
+  document.addEventListener('mousemove',(ev)=>{if(drag)pickSv(ev);});
+  document.addEventListener('mouseup',()=>{drag=false;});
+  const hx=document.getElementById('cp-hex-inp');
+  hx.addEventListener('input',()=>{
+    const v=hx.value.trim();
+    if(/^#[0-9a-f]{6}$/i.test(v)){
+      [_cpHue,_cpS,_cpV]=_hexToHsv(v);
+      document.getElementById('cp-hue').value=_cpHue;
+      _drawSvCanvas();
+      _setCpColorPreview(v.toLowerCase(), true);
+    }
+  });
+  document.addEventListener('mousedown',(ev)=>{
+    const pop=document.getElementById('color-picker-pop');
+    if(!pop.classList.contains('open')) return;
+    if(pop.contains(ev.target)||ev.target.classList?.contains('char-color-btn')) return;
+    closeCharColorPicker();
+  });
+}
+async function openCharColorPicker(segId, btnEl, ev){
+  if(ev) ev.stopPropagation();
+  _initColorPicker();
+  const s=cur?.segments?.find(x=>x.id===segId); if(!s) return;
+  const inp=document.querySelector(`tr[data-id="${segId}"] .char-inp`);
+  const name=(inp?inp.value:s.character||'').trim();
+  if(!name){ toast('Сначала укажите имя персонажа','info'); return; }
+  if(s.character!==name){ s.character=name; await saveProjRemote(); }
+  _cpTargetChar=name;
+  const pop=document.getElementById('color-picker-pop');
+  const projWrap=document.getElementById('cp-proj-wrap');
+  const projSw=document.getElementById('cp-proj-swatches');
+  const usedCols=[...new Set(Object.values(cur.character_colors||{}).filter(Boolean))];
+  if(usedCols.length){
+    projWrap.style.display='';
+    projSw.innerHTML=usedCols.map(c=>`<span class="cp-sw" style="background:${c}" title="${c}" onclick="pickCpSwatch('${c}')"></span>`).join('');
+  }else{ projWrap.style.display='none'; }
+
+  const curCol=(cur.character_colors?.[name])||'#8b92a8';
+  [_cpHue,_cpS,_cpV]=_hexToHsv(curCol);
+  document.getElementById('cp-hue').value=_cpHue;
+  _drawSvCanvas();
+  _setCpColorPreview(curCol, false);
+
+  const rect=btnEl.getBoundingClientRect();
+  pop.classList.add('open');
+  const pw=236, ph=pop.offsetHeight||280;
+  let left=Math.min(window.innerWidth-pw-12, Math.max(8, rect.left));
+  let top=(rect.bottom+6+ph>window.innerHeight)?Math.max(8, rect.top-ph-6):(rect.bottom+6);
+  pop.style.left=left+'px'; pop.style.top=top+'px';
+}
+function closeCharColorPicker(){
+  document.getElementById('color-picker-pop')?.classList.remove('open');
+}
+async function pickCpSwatch(hex){
+  [_cpHue,_cpS,_cpV]=_hexToHsv(hex);
+  document.getElementById('cp-hue').value=_cpHue;
+  _drawSvCanvas();
+  _setCpColorPreview(hex, false);
+  await onCharColor(_cpTargetChar, hex, true);
+  closeCharColorPicker();
+}
+function _rgbToHex(rgb){
+  const m=/rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(rgb||'');
+  if(!m)return null;
+  const alpha=/rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)/.exec(rgb);
+  if(alpha && parseFloat(alpha[1])===0) return null;
+  return '#'+[m[1],m[2],m[3]].map(v=>parseInt(v,10).toString(16).padStart(2,'0')).join('');
+}
+function _sampleDomPixel(cx, cy){
+  // Sample video frame directly if cursor is over visible <video> (respecting object-fit: contain box)
+  const vp=document.getElementById('vid-el');
+  if(vp && _vidIsActive && vp.videoWidth && vp.videoHeight){
+    const r=vp.getBoundingClientRect();
+    if(cx>=r.left && cx<=r.right && cy>=r.top && cy<=r.bottom){
+      try{
+        const vidRatio=vp.videoWidth/vp.videoHeight;
+        const boxRatio=r.width/r.height;
+        let renderW=r.width, renderH=r.height, offX=0, offY=0;
+        if(boxRatio>vidRatio){
+          renderW=r.height*vidRatio;
+          offX=(r.width-renderW)/2;
+        } else {
+          renderH=r.width/vidRatio;
+          offY=(r.height-renderH)/2;
+        }
+        const relX=(cx-(r.left+offX))/renderW;
+        const relY=(cy-(r.top+offY))/renderH;
+        if(relX>=0 && relX<=1 && relY>=0 && relY<=1){
+          const cv=document.createElement('canvas');
+          cv.width=vp.videoWidth; cv.height=vp.videoHeight;
+          const ctx=cv.getContext('2d');
+          ctx.drawImage(vp, 0, 0, cv.width, cv.height);
+          const px=Math.min(cv.width-1, Math.max(0, Math.floor(relX*cv.width)));
+          const py=Math.min(cv.height-1, Math.max(0, Math.floor(relY*cv.height)));
+          const d=ctx.getImageData(px, py, 1, 1).data;
+          return '#'+[d[0],d[1],d[2]].map(v=>v.toString(16).padStart(2,'0')).join('');
+        }
+      }catch(e){}
+    }
+  }
+  const els=document.elementsFromPoint(cx, cy);
+  for(const el of els){
+    if(!el || el.id==='eyedropper-overlay' || el.id==='eyedropper-pill' || el.closest?.('#eyedropper-pill')) continue;
+    const cs=getComputedStyle(el);
+    const bg=_rgbToHex(cs.backgroundColor);
+    if(bg) return bg;
+    const fg=_rgbToHex(cs.color);
+    if(fg) return fg;
+  }
+  return null;
+}
+async function startCustomEyedropper(){
+  if(!_cpTargetChar) return;
+  const targetChar=_cpTargetChar;
+  closeCharColorPicker();
+  const ov=document.getElementById('eyedropper-overlay');
+  const pill=document.getElementById('eyedropper-pill');
+  const dot=document.getElementById('ed-pill-dot');
+  const txt=document.getElementById('ed-pill-txt');
+  ov.style.display='block';
+  pill.style.display='flex';
+  let lastHover=0;
+  const cleanup=()=>{
+    ov.style.display='none'; pill.style.display='none';
+    ov.onmousemove=null; ov.onclick=null;
+    document.removeEventListener('keydown', onEsc);
+  };
+  const onEsc=(e)=>{ if(e.key==='Escape') cleanup(); };
+  document.addEventListener('keydown', onEsc);
+  ov.onmousemove=(e)=>{
+    pill.style.left=Math.min(window.innerWidth-260, e.clientX+14)+'px';
+    pill.style.top=Math.min(window.innerHeight-40, e.clientY+16)+'px';
+    const domCol=_sampleDomPixel(e.clientX, e.clientY);
+    if(domCol){ dot.style.background=domCol; txt.textContent=`💧 ${domCol} · Кликните для выбора · Esc`; }
+    const now=Date.now();
+    if(now-lastHover>90){
+      lastHover=now;
+      const sx=Math.round((e.screenX||0)*(window.devicePixelRatio||1));
+      const sy=Math.round((e.screenY||0)*(window.devicePixelRatio||1));
+      fetch(`/api/eyedropper/pixel?x=${sx}&y=${sy}`).then(r=>r.json()).then(d=>{
+        if(d.ok && d.hex && ov.style.display==='block'){
+          dot.style.background=d.hex; txt.textContent=`💧 ${d.hex} · Кликните для выбора · Esc`;
+        }
+      }).catch(()=>{});
+    }
+  };
+  ov.onclick=async(e)=>{
+    e.preventDefault(); e.stopPropagation();
+    const cx=e.clientX, cy=e.clientY;
+    const sx=Math.round((e.screenX||0)*(window.devicePixelRatio||1));
+    const sy=Math.round((e.screenY||0)*(window.devicePixelRatio||1));
+    cleanup();
+    let hex=null;
+    try{
+      const r=await fetch(`/api/eyedropper/pixel?x=${sx}&y=${sy}`);
+      const d=await r.json();
+      if(d.ok && d.hex) hex=d.hex;
+    }catch(_){}
+    if(!hex) hex=_sampleDomPixel(cx, cy);
+    if(hex){
+      await onCharColor(targetChar, hex, true);
+      toast(`Цвет «${targetChar}»: ${hex}`,'ok');
+    } else {
+      toast('Не удалось определить цвет в этой точке','err');
+    }
+  };
 }
 function onCb(id,cb){if(cb.checked)selIds.add(id);else selIds.delete(id);updateMergeHint();}
 function cbAll(cb){cur?.segments.forEach(s=>{if(cb.checked)selIds.add(s.id);else selIds.delete(s.id);});renderSegments();updateMergeHint();}
