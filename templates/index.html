@@ -427,10 +427,10 @@ body{
       <div class="models-grid" id="models-grid"></div>
     </div>
 
-    <!-- Audio (Demucs) models -->
+    <!-- Audio (UVR5 Ensemble) models -->
     <div id="mtab-pane-audio" style="display:none;flex:1;overflow-y:auto;padding:20px 24px;max-width:680px">
-      <div style="font-size:18px;font-weight:800;margin-bottom:4px">🎛 Модели разделения аудио</div>
-      <div style="font-size:12px;color:var(--text3);margin-bottom:24px">Demucs — нейросетевые модели для разделения голоса и музыки. Скачиваются автоматически при первом использовании.</div>
+      <div style="font-size:18px;font-weight:800;margin-bottom:4px">🎛 Модели разделения аудио (Ансамбли UVR5)</div>
+      <div style="font-size:12px;color:var(--text3);margin-bottom:24px">Ансамбли UVR5 объединяют несколько нейросетей (BS-RoFormer, Mel-Band RoFormer, MDX-Net) для максимально чистого отделения голоса от музыки и шума. Модели скачиваются автоматически при первом использовании.</div>
       <div id="demucs-models-list" style="display:flex;flex-direction:column;gap:12px"></div>
     </div>
 
@@ -699,11 +699,11 @@ body{
         </div>
       </div>
       <div class="fg">
-        <label class="fl" style="margin-bottom:6px;font-size:11px;letter-spacing:.5px">Модель Demucs</label>
-        <select class="fsel" id="au-sel-model" style="min-width:300px" onchange="onAuModelChange()">
-          <option value="htdemucs">HTDemucs · универсальный · ~85 МБ (рекомендуется)</option>
-          <option value="htdemucs_ft" selected>HTDemucs Fine-tuned · лучшее качество · ~340 МБ (в 3–4× медленнее)</option>
-          <option value="mdx23c">MDX23C · альтернатива · ~170 МБ</option>
+        <label class="fl" style="margin-bottom:6px;font-size:11px;letter-spacing:.5px">Ансамбль UVR5</label>
+        <select class="fsel" id="au-sel-model" style="min-width:340px" onchange="onAuModelChange()">
+          <option value="uvr5_mdx_ensemble">UVR5 Ансамбль MDX-Net (Kim Vocal 2 + Voc FT) · быстрый · ~130 МБ</option>
+          <option value="uvr5_hybrid_ensemble" selected>UVR5 Ансамбль Гибрид (BS-RoFormer + Kim Vocal 2) · лучшее качество · ~705 МБ</option>
+          <option value="uvr5_roformer_clean">UVR5 Ансамбль RoFormer Clean (BS + Mel-Band) · максимум чистоты · ~1.3 ГБ</option>
         </select>
       </div>
       <button class="btn btn-pri" id="btn-separate" onclick="startSeparate()" disabled>⚙ Обработать</button>
@@ -726,7 +726,7 @@ body{
     <div id="au-prog-wrap" style="display:none;padding:8px 16px;background:var(--bg2);border-bottom:1px solid var(--border);flex-shrink:0">
       <div class="prog-lbl" id="au-prog-txt">Обработка...</div>
       <div class="prog-track" style="margin-top:5px"><div class="prog-fill" id="au-prog-fill" style="width:5%"></div></div>
-      <div style="font-size:10px;color:var(--text3);margin-top:3px" id="au-prog-hint">Demucs использует все ядра CPU. Прогресс обновляется каждые 2 сек.</div>
+      <div style="font-size:10px;color:var(--text3);margin-top:3px" id="au-prog-hint">Ансамбль UVR5 прогоняет аудио через несколько моделей и сводит результат. Прогресс обновляется каждые 2 сек.</div>
     </div>
 
     <!-- Результат -->
@@ -734,13 +734,14 @@ body{
       <div class="au-empty" id="au-empty">
         <div style="font-size:44px;opacity:.15">🎛</div>
         <div style="font-size:15px;font-weight:700;color:var(--text2)">Выберите проект и операцию</div>
-        <div style="font-size:12px;max-width:380px;line-height:1.6">
+        <div style="font-size:12px;max-width:420px;line-height:1.6">
           Выберите проект с загруженным аудио, затем нажмите «Обработать».<br>
-          Модели Demucs скачиваются автоматически при первом использовании (~85–340 МБ).
+          Модели UVR5 скачиваются автоматически при первом использовании (~130 МБ–1.3 ГБ).
         </div>
-        <div class="au-warn" style="max-width:420px;margin-top:8px" id="au-time-warn">
-          ⏱ HTDemucs: ~1–2 мин/мин аудио на CPU.<br>
-          HTDemucs Fine-tuned: ~3–5 мин/мин аудио (медленнее, но лучше).<br>
+        <div class="au-warn" style="max-width:460px;margin-top:8px" id="au-time-warn">
+          ⏱ UVR5 MDX-Net ансамбль: ~2.5–3 мин/мин аудио на CPU (быстрее и чище HTDemucs).<br>
+          UVR5 Гибрид (BS-RoFormer + MDX-Net): ~6–7 мин/мин аудио.<br>
+          UVR5 RoFormer Clean: ~9–11 мин/мин аудио (минимум фоновых утечек).<br>
           Результаты сохраняются — повторно обрабатывать не нужно.
         </div>
       </div>
@@ -1202,7 +1203,7 @@ function showGpuDetails(){
   const g = _gpuInfo;
   let msg;
   if(g.cuda_available){
-    msg = `GPU активен: ${g.device_name}\ntorch ${g.torch_version} (сборка CUDA ${g.cuda_build})\n\nDemucs и распознавание речи используют видеокарту.`;
+    msg = `GPU активен: ${g.device_name}\ntorch ${g.torch_version} (сборка CUDA ${g.cuda_build})\n\nUVR5 и распознавание речи используют видеокарту.`;
   } else if(!g.cuda_build){
     msg = `torch ${g.torch_version} — это CPU-only сборка (без поддержки CUDA вообще).\n\n`
         + `Чтобы использовать видеокарту:\n`
@@ -2768,16 +2769,26 @@ async function cleanModelDuplicates(){
   }
 }
 
-const DEMUCS_MODELS = [
-  { key:'htdemucs',    label:'HTDemucs',           desc:'Универсальный · рекомендуется для большинства задач', size:'~85 МБ', speed:'быстрый' },
-  { key:'htdemucs_ft', label:'HTDemucs Fine-tuned', desc:'Лучшее качество · в 3–4× медленнее HTDemucs',         size:'~340 МБ', speed:'медленный' },
-  { key:'mdx23c',      label:'MDX23C',              desc:'Альтернативная архитектура · хорошо для музыки',        size:'~670 МБ', speed:'средний' },
+const UVR5_MODELS = [
+  { key:'uvr5_mdx_ensemble',    label:'UVR5 Ансамбль MDX-Net (Kim Vocal 2 + Voc FT)', desc:'Две быстрые ONNX-модели · оптимально по скорости на CPU и намного чище Demucs', size:'~130 МБ', speed:'быстрый (~2.5–3 мин/мин)' },
+  { key:'uvr5_hybrid_ensemble', label:'UVR5 Ансамбль Гибрид (BS-RoFormer + Kim Vocal 2)', desc:'Сочетание трансформера BS-RoFormer Revive V2 и MDX-Net · лучший баланс качества', size:'~705 МБ', speed:'средний (~6–7 мин/мин)' },
+  { key:'uvr5_roformer_clean',  label:'UVR5 Ансамбль RoFormer Clean (BS + Mel-Band)', desc:'Два RoFormer-трансформера с алгоритмом min_fft · максимум подавления фоновой музыки и шума', size:'~1.3 ГБ', speed:'медленный (~9–11 мин/мин)' },
 ];
 
-function renderDemucsModels(){
+async function renderDemucsModels(){
   const el = document.getElementById('demucs-models-list');
   if(!el) return;
-  el.innerHTML = DEMUCS_MODELS.map(m=>`
+  let statusMap = {};
+  try{
+    const r = await fetch('/api/uvr5/models');
+    if(r.ok) statusMap = await r.json();
+  }catch(e){}
+  el.innerHTML = UVR5_MODELS.map(m=>{
+    const dl = !!(statusMap[m.key]?.downloaded);
+    const badge = dl
+      ? '<div style="font-size:11px;color:var(--green);font-weight:700;flex-shrink:0">✓ Скачана</div>'
+      : '<div style="font-size:11px;color:var(--text3);font-weight:700;flex-shrink:0">⬇ При запуске</div>';
+    return `
     <div style="background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:16px 18px;display:flex;align-items:center;gap:16px">
       <div style="flex:1">
         <div style="font-weight:700;font-size:13px">${m.label}</div>
@@ -2786,8 +2797,9 @@ function renderDemucsModels(){
           <span>💾 ${m.size}</span><span>⏱ ${m.speed}</span>
         </div>
       </div>
-      <div style="font-size:11px;color:var(--green);font-weight:700;flex-shrink:0">✓ Встроена</div>
-    </div>`).join('');
+      ${badge}
+    </div>`;
+  }).join('');
 }
 
 function renderTrModels(){
@@ -3869,19 +3881,19 @@ async function hubRun(){
 }
 
 async function hubRunSep(model,op,{nvWav,nvVid,vWav,vVid}){
-  const lid=hubLogAddGlobal('⏳','Demucs ('+model+') — запуск...','info');
+  const lid=hubLogAddGlobal('⏳','UVR5 ('+model+') — запуск...','info');
   try{
     const r=await fetch('/api/projects/'+hubPid+'/separate',{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify({model,operation:op})});
     const d=await r.json();
-    if(!d.ok){hubLogUpdate(lid,'✕',d.error||'Ошибка Demucs','err');return;}
+    if(!d.ok){hubLogUpdate(lid,'✕',d.error||'Ошибка UVR5','err');return;}
     await new Promise(res=>{
       const iv=setInterval(async()=>{
         try{
           const sr=await fetch('/api/projects/'+hubPid+'/separate/status');
           const sd=await sr.json();
           const pct=sd.progress!=null?' '+sd.progress+'%':'';
-          hubLogUpdate(lid,'⏳','Demucs'+pct+(sd.stage?' — '+sd.stage:''),'info');
+          hubLogUpdate(lid,'⏳','UVR5'+pct+(sd.stage?' — '+sd.stage:''),'info');
           if(sd.status==='done'){clearInterval(iv);hubLogUpdate(lid,'✅','Разделение завершено','ok');res();}
           else if(sd.status==='error'){clearInterval(iv);hubLogUpdate(lid,'✕',sd.error||'Ошибка','err');res();}
         }catch(e){clearInterval(iv);res();}
@@ -4186,7 +4198,7 @@ async function startSeparate(){
   document.getElementById('btn-iso-transcribe').disabled = true;
   document.getElementById('au-prog-wrap').style.display = 'block';
   document.getElementById('au-prog-fill').style.width = '5%';
-  document.getElementById('au-prog-txt').textContent = 'Запуск Demucs...';
+  document.getElementById('au-prog-txt').textContent = 'Запуск ансамбля UVR5...';
   try{
     const r = await fetch(`/api/projects/${cur.id}/separate`, {
       method: 'POST', headers: {'Content-Type':'application/json'},
@@ -4234,7 +4246,7 @@ function auPollSep(){
         document.getElementById('au-prog-wrap').style.display = 'none';
         document.getElementById('btn-separate').disabled = false;
         document.getElementById('btn-iso-transcribe').disabled = false;
-        console.error('Demucs error:', st.error);
+        console.error('UVR5 error:', st.error);
         // Показываем ошибку в блоке результатов
         document.getElementById('au-empty').classList.remove('hidden');
         document.getElementById('au-tracks').classList.add('hidden');
@@ -4255,7 +4267,7 @@ function auPollSep(){
 
 function _sleep(ms){ return new Promise(res=>setTimeout(res, ms)); }
 
-// Ждёт завершения задачи Demucs, обновляя переданный toastPersist-текст.
+// Ждёт завершения задачи UVR5, обновляя переданный toastPersist-текст.
 // Возвращает финальный статус или бросает исключение с текстом ошибки.
 async function _waitForSeparation(pid, toastId){
   while(true){
@@ -4270,7 +4282,7 @@ async function _waitForSeparation(pid, toastId){
       continue;
     }
     if(st.status === 'done') return st;
-    if(st.status === 'error') throw new Error(st.error || 'Demucs завершился с ошибкой');
+    if(st.status === 'error') throw new Error(st.error || 'UVR5 завершился с ошибкой');
     // status===null здесь означало бы, что задача не найдена/не запускалась —
     // не должно происходить в норме, но не зацикливаемся вечно
     throw new Error('Не удалось получить статус обработки');
@@ -4279,7 +4291,7 @@ async function _waitForSeparation(pid, toastId){
 
 // ⚡ Одна кнопка: изолировать голос (без сохранения фоновой дорожки —
 // быстрее, чем "обе дорожки") и сразу распознать текущей моделью.
-// Специально для длинных роликов — не нужно ждать Demucs, потом самому
+// Специально для длинных роликов — не нужно ждать UVR5, потом самому
 // нажимать "сделать источником" и только потом "Распознать".
 async function startIsolateAndTranscribe(){
   if(!cur){ toast('Нет открытого проекта', 'err'); return; }
@@ -4363,7 +4375,9 @@ function renderAudioTracks(st){
   wrap.classList.remove('hidden');
   let html = '';
   for(const [model, stems] of Object.entries(available)){
-    html += `<div style="font-size:11px;font-weight:800;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px">${escH(model)}</div>`;
+    const mInfo = UVR5_MODELS.find(x=>x.key===model);
+    const mTitle = mInfo ? mInfo.label : model;
+    html += `<div style="font-size:11px;font-weight:800;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px">${escH(mTitle)}</div>`;
     for(const stem of stems){
       const meta = STEM_META[stem] || {icon:'🔊', title:stem, desc:''};
       const url = `/api/projects/${cur.id}/separated/${encodeURIComponent(model)}/${stem}`;

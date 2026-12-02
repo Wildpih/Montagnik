@@ -261,7 +261,7 @@ if ($delAll) {
     $appFiles = @(
         "app.py", "main.py", "requirements.txt", "setup.bat", "setup.ps1",
         "START.bat", "START_DEBUG.bat", "DOWNLOAD_MODELS.bat",
-        "download_models.py", "demucs_run.py", "ИНСТРУКЦИЯ.txt",
+        "download_models.py", "uvr5_run.py", "ИНСТРУКЦИЯ.txt",
         "FIX_GPU_TORCH.bat", "fix_gpu_torch.ps1"
     )
     foreach ($f in $appFiles) {

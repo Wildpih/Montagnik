@@ -17,11 +17,12 @@ PROJECTS_DIR = BASE_DIR / "projects"
 UPLOAD_DIR   = BASE_DIR / "uploads"
 EXPORT_DIR   = BASE_DIR / "exports"
 MODELS_DIR   = BASE_DIR / "models"
+UVR5_MODELS_DIR = MODELS_DIR / "uvr5"
 
 SEP_DIR      = BASE_DIR / "separated"
 SETTINGS_FILE = BASE_DIR / "settings.json"
 
-for d in [PROJECTS_DIR, UPLOAD_DIR, EXPORT_DIR, MODELS_DIR, SEP_DIR]:
+for d in [PROJECTS_DIR, UPLOAD_DIR, EXPORT_DIR, MODELS_DIR, UVR5_MODELS_DIR, SEP_DIR]:
     d.mkdir(exist_ok=True)
 
 _local_ff = BASE_DIR / "ffmpeg" / "ffmpeg.exe"
@@ -110,20 +111,30 @@ class _ProgressTqdm:
     def __enter__(self): return self
     def __exit__(self, *a): return False
 
-DEMUCS_MODELS = {
-    "htdemucs": {
-        "label": "HTDemucs · универсальный · ~85 МБ (рекомендуется)",
-        "size_mb": 85,
+UVR5_MODELS = {
+    "uvr5_mdx_ensemble": {
+        "label": "UVR5 Ансамбль MDX-Net (Kim Vocal 2 + Voc FT) · быстрый · ~130 МБ",
+        "size_mb": 130,
+        "models": ["Kim_Vocal_2.onnx", "UVR-MDX-NET-Voc_FT.onnx"],
+        "algorithm": "avg_fft",
+        "weight_factor": 1.4,
     },
-    "htdemucs_ft": {
-        "label": "HTDemucs Fine-tuned · лучшее качество · ~340 МБ",
-        "size_mb": 340,
+    "uvr5_hybrid_ensemble": {
+        "label": "UVR5 Ансамбль Гибрид (BS-RoFormer + Kim Vocal 2) · лучшее качество · ~705 МБ",
+        "size_mb": 705,
+        "models": ["bs_roformer_vocals_revive_v2_unwa.ckpt", "Kim_Vocal_2.onnx"],
+        "algorithm": "avg_fft",
+        "weight_factor": 3.5,
     },
-    "mdx23c": {
-        "label": "MDX23C · альтернатива · ~170 МБ",
-        "size_mb": 170,
+    "uvr5_roformer_clean": {
+        "label": "UVR5 Ансамбль RoFormer Clean (BS + Mel-Band) · максимум чистоты · ~1.3 ГБ",
+        "size_mb": 1300,
+        "models": ["bs_roformer_vocals_revive_v2_unwa.ckpt", "mel_band_roformer_kim_ft2_bleedless_unwa.ckpt"],
+        "algorithm": "min_fft",
+        "weight_factor": 5.0,
     },
 }
+DEMUCS_MODELS = UVR5_MODELS
 
 # ─────────────────────────────────────────────────────────────────────────────
 # КАТАЛОГ МОДЕЛЕЙ
@@ -1948,7 +1959,7 @@ def api_audio_variants(pid):
 
     if SEP_DIR.exists():
         for model_dir in SEP_DIR.iterdir():
-            if not model_dir.is_dir():
+            if not model_dir.is_dir() or model_dir.name == "_tmp":
                 continue
             proj_dir = model_dir / pid
             if not proj_dir.is_dir():
@@ -3043,7 +3054,7 @@ _HEURISTIC_BASELINE_MB = {"transcribe": 1550, "separate": 300, "translate": 2400
 
 def _model_size_mb(task: str, model_key: str) -> float:
     if task == "separate":
-        return DEMUCS_MODELS.get(model_key, {}).get("size_mb", 300)
+        return UVR5_MODELS.get(model_key, {}).get("size_mb", 300)
     return HF_MODELS.get(model_key, {}).get("size_mb", 1500)
 
 def _estimate_seconds(task: str, model_key: str, device: str, workload: float) -> dict:
@@ -3052,24 +3063,18 @@ def _estimate_seconds(task: str, model_key: str, device: str, workload: float) -
     stats = _load_speed_stats()
     entry = stats.get(_speed_key(task, model_key, device))
     if entry and entry.get("rate", 0) > 0:
-        # Реальный замер уже включает в себя всё (в т.ч. 4х для htdemucs_ft,
-        # т.к. elapsed на ансамбле и так был в ~4 раза больше) — никаких
-        # дополнительных поправок сверху не накручиваем.
         confidence = "measured" if entry.get("n", 0) >= 3 else "rough"
         return {"seconds": round(workload / entry["rate"]), "confidence": confidence,
                 "samples": entry.get("n", 0)}
     rate = _HEURISTIC_RATE.get((task, device))
     if not rate:
         return {"seconds": None, "confidence": "unknown"}
-    size_mb = _model_size_mb(task, model_key)
-    baseline = _HEURISTIC_BASELINE_MB.get(task, 1500)
-    size_factor = max(0.4, min(4.0, size_mb / baseline))  # крупнее модель — пропорционально медленнее
-    if task == "separate" and model_key == "htdemucs_ft":
-        # htdemucs_ft — это 4 модели в ансамбле, а не 1; size_mb (340) сам
-        # по себе даёт лишь ~1.1x от базовой htdemucs (300) и не отражает
-        # реальную 4х-нагрузку — учитываем её явно, но только в эвристике
-        # "на глазок" (реальный замер, см. выше, эту нагрузку уже содержит).
-        size_factor *= 4
+    if task == "separate":
+        size_factor = float(UVR5_MODELS.get(model_key, {}).get("weight_factor", 2.0))
+    else:
+        size_mb = _model_size_mb(task, model_key)
+        baseline = _HEURISTIC_BASELINE_MB.get(task, 1500)
+        size_factor = max(0.4, min(4.0, size_mb / baseline))  # крупнее модель — пропорционально медленнее
     rate = rate / size_factor
     return {"seconds": round(workload / rate), "confidence": "heuristic", "samples": 0}
 
@@ -4737,7 +4742,7 @@ def api_hub_save_sep(pid):
         return jsonify({"error": "Project not found"}), 404
 
     d = request.json or {}
-    model      = d.get("model", "htdemucs")
+    model      = d.get("model", "uvr5_hybrid_ensemble")
     stem       = d.get("stem", "no_vocals")
     save_wav   = d.get("save_wav", True)
     save_video = d.get("save_video", False)
@@ -4942,23 +4947,32 @@ def import_project():
         tmp.unlink(missing_ok=True)
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Разделение аудио (Demucs)
+# Разделение аудио (ансамбль UVR5)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _sep_out_dir(pid: str, model: str) -> Path:
     return SEP_DIR / model / pid
 
+def _uvr5_ensemble_downloaded(model_key: str) -> bool:
+    info = UVR5_MODELS.get(model_key)
+    if not info:
+        return False
+    return all((UVR5_MODELS_DIR / fname).exists() for fname in info.get("models", []))
+
 def _find_best_vocals(pid: str) -> Path | None:
     """Find the best available 'vocals only' separated track for a project,
-    preferring higher-quality models first."""
-    preferred = ["htdemucs_ft", "htdemucs", "mdx23c"]
+    preferring higher-quality UVR5 ensembles first, while keeping backward compatibility."""
+    preferred = [
+        "uvr5_roformer_clean", "uvr5_hybrid_ensemble", "uvr5_mdx_ensemble",
+        "htdemucs_ft", "htdemucs", "mdx23c",
+    ]
     for m in preferred:
         f = SEP_DIR / m / pid / "vocals.wav"
         if f.exists():
             return f
     if SEP_DIR.exists():
         for model_dir in SEP_DIR.iterdir():
-            if not model_dir.is_dir():
+            if not model_dir.is_dir() or model_dir.name == "_tmp":
                 continue
             f = model_dir / pid / "vocals.wav"
             if f.exists():
@@ -4985,102 +4999,139 @@ def _do_separate(pid: str, model: str, operation: str):
     _sep_t0 = time.time()
     try:
         p = load_proj(pid)
+        m_info = UVR5_MODELS.get(model)
+        if not m_info:
+            raise ValueError(f"Неизвестный ансамбль UVR5: {model}")
 
-        # Оригинальный файл (лучше качество чем 16kHz WAV)
+        # Оригинальный файл (полное качество без пересжатия, не перезаписанный vocals-only треком)
         source = None
+        is_video_source = False
         if p and p.get("has_video"):
             ext = p.get("video_ext", ".mp4")
             c = UPLOAD_DIR / f"{pid}_video{ext}"
             if c.exists():
                 source = c
+                is_video_source = True
+        if source is None:
+            orig_wav = UPLOAD_DIR / f"{pid}_original.wav"
+            if orig_wav.exists():
+                source = orig_wav
         if source is None:
             source = UPLOAD_DIR / f"{pid}.wav"
         if not source.exists():
             raise FileNotFoundError("Исходный файл не найден: " + str(source))
 
-        # Временная папка для вывода Demucs
+        # Временная папка для вывода UVR5
         tmp_out = SEP_DIR / "_tmp" / pid
         if tmp_out.exists():
-            shutil.rmtree(str(tmp_out))
+            shutil.rmtree(str(tmp_out), ignore_errors=True)
         tmp_out.mkdir(parents=True, exist_ok=True)
 
-        # Используем demucs_run.py — патчит torchaudio.save перед запуском
-        demucs_runner = Path(__file__).parent / "demucs_run.py"
-        # Явно передаём устройство — без этого Demucs может не увидеть GPU
+        # Для видео (или нестандартного контейнера) извлекаем стерео 44.1 кГц WAV,
+        # т.к. audio-separator (soundfile/librosa) работает надёжнее с PCM WAV.
+        sep_input = source
+        if is_video_source or source.suffix.lower() != ".wav":
+            with _sep_lock:
+                _sep_status[pid]["stage"] = "Извлечение 44.1 кГц аудио для UVR5..."
+            extracted = tmp_out / "input_44k.wav"
+            (ffmpeg.input(str(source))
+                   .output(str(extracted), acodec="pcm_s16le", ac=2, ar=44100, loglevel="error")
+                   .overwrite_output().run())
+            sep_input = extracted
+
+        uvr5_runner = Path(__file__).parent / "uvr5_run.py"
         try:
             import torch as _torch
             _device = "cuda" if _torch.cuda.is_available() else "cpu"
         except Exception:
             _device = "cpu"
-        print(f"[SEP] device={_device}", flush=True)
+        print(f"[SEP] UVR5 ensemble={model} ({m_info['models']}) device={_device}", flush=True)
 
         cmd = [
-            sys.executable, str(demucs_runner),
-            "--two-stems", "vocals",
-            "-n", model,
-            "--device", _device,
-            "-o", str(tmp_out),
-            str(source),
+            sys.executable, "-u", str(uvr5_runner),
+            "--input", str(sep_input),
+            "--output-dir", str(tmp_out),
+            "--model-dir", str(UVR5_MODELS_DIR),
+            "--models", *m_info["models"],
+            "--algorithm", m_info.get("algorithm", "avg_fft"),
+            "--vocals-name", "vocals",
+            "--inst-name", "no_vocals",
         ]
 
+        sub_env = os.environ.copy()
+        sub_env["PYTHONUNBUFFERED"] = "1"
+        sub_env["PYTHONIOENCODING"] = "utf-8"
+        sub_env["PYTHONUTF8"] = "1"
+
         with _sep_lock:
-            _sep_status[pid]["stage"] = "Запуск Demucs..."
+            _sep_status[pid]["stage"] = "Запуск ансамбля UVR5..."
 
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace",
+            env=sub_env,
         )
 
         pct_re = re.compile(r"([0-9]+)%")
-        last_pct = -1
-        log_lines = []
-
-        # htdemucs_ft — это "мешок" из 4 отдельных fine-tuned моделей
-        # (Demucs прогоняет через них трек по очереди для лучшего качества).
-        # Прогресс-бар в его логах поэтому доходит до 100% и НАЧИНАЕТСЯ
-        # ЗАНОВО с 0% — четыре раза за один запуск. Раньше наш код при первом
-        # же 100% замирал на стадии "Запись файлов" и больше не обновлялся,
-        # хотя реально могло остаться ещё 3 таких же прохода (то есть
-        # реальное время — примерно в 4 раза больше уже прошедшего). Здесь
-        # мы это учитываем и показываем честный общий процент + номер прохода.
-        expected_passes = 4 if model == "htdemucs_ft" else 1
+        proc_model_re = re.compile(r"Processing with model:\s*(.+)")
+        expected_passes = max(1, len(m_info["models"]))
         pass_num = 1
+        current_model_name = m_info["models"][0]
+        log_lines = []
 
         for line in proc.stdout:
             line = line.rstrip()
-            if line:
-                log_lines.append(line)
+            if not line:
+                continue
+            log_lines.append(line)
             if len(log_lines) > 300:
                 log_lines.pop(0)
+
+            pm = proc_model_re.search(line)
+            if pm:
+                current_model_name = pm.group(1).strip()
+                if current_model_name in m_info["models"]:
+                    pass_num = m_info["models"].index(current_model_name) + 1
+                else:
+                    pass_num = min(expected_passes, pass_num + 1)
+                short_name = current_model_name.replace(".onnx", "").replace(".ckpt", "")
+                with _sep_lock:
+                    _sep_status[pid]["stage"] = f"Модель {pass_num} из {expected_passes} (ансамбль UVR5: {short_name})..."
+                continue
+
+            if "Ensembling" in line:
+                with _sep_lock:
+                    _sep_status[pid]["progress"] = max(_sep_status[pid].get("progress", 0), 93)
+                    _sep_status[pid]["stage"] = f"Сведение ансамбля UVR5 ({m_info.get('algorithm', 'avg_fft')})..."
+                continue
+
+            is_dl_line = ("MiB/s" in line or "kiB/s" in line or "B/s" in line)
             m = pct_re.search(line)
             if m:
-                pct = int(m.group(1))
-                # Резкое падение процента говорит о начале нового прохода
-                # ансамбля, а не о реальном откате назад
-                if pct < last_pct - 50 and pass_num < expected_passes:
-                    pass_num += 1
-                last_pct = pct
-                overall = min(99, int(((pass_num - 1) * 100 + pct) / expected_passes))
-                with _sep_lock:
-                    _sep_status[pid]["progress"] = overall
-                    if pct >= 100 and pass_num >= expected_passes:
-                        _sep_status[pid]["stage"] = "Запись файлов..."
-                    elif expected_passes > 1:
-                        _sep_status[pid]["stage"] = f"Обработка — проход {pass_num} из {expected_passes} (ансамбль моделей)"
-                    else:
-                        _sep_status[pid]["stage"] = "Обработка"
+                pct = min(100, int(m.group(1)))
+                if is_dl_line:
+                    short_name = current_model_name.replace(".onnx", "").replace(".ckpt", "")
+                    with _sep_lock:
+                        _sep_status[pid]["stage"] = f"Загрузка модели {pass_num}/{expected_passes} ({short_name}): {pct}%"
+                else:
+                    overall = min(92, int(((pass_num - 1) * 100 + pct) * 0.92 / expected_passes))
+                    short_name = current_model_name.replace(".onnx", "").replace(".ckpt", "")
+                    with _sep_lock:
+                        _sep_status[pid]["progress"] = max(_sep_status[pid].get("progress", 0), overall)
+                        _sep_status[pid]["stage"] = f"Обработка {pass_num} из {expected_passes} ({short_name})"
 
         with _sep_lock:
-            _sep_status[pid]["stage"] = "Финализация..."
+            _sep_status[pid]["progress"] = max(_sep_status[pid].get("progress", 0), 96)
+            _sep_status[pid]["stage"] = "Ресемплинг и сохранение..."
 
         proc.wait()
 
         if proc.returncode != 0:
             tail = "\n".join(log_lines[-25:])
             raise RuntimeError(
-                "Demucs завершился с кодом " + str(proc.returncode) +
+                "UVR5 завершился с кодом " + str(proc.returncode) +
                 ". Последний вывод:\n" + tail[-1500:]
             )
 
@@ -5092,33 +5143,33 @@ def _do_separate(pid: str, model: str, operation: str):
         else:
             wanted = ["vocals", "no_vocals"]   # both
 
-        # Ищем файлы рекурсивно — не важно куда Demucs их положил
         final_dir = SEP_DIR / model / pid
         final_dir.mkdir(parents=True, exist_ok=True)
         found = {}
         for stem in wanted:
-            matches = list(tmp_out.rglob(stem + ".wav"))
-            if matches:
+            direct = tmp_out / f"{stem}.wav"
+            if direct.exists():
+                src_stem = direct
+            else:
+                matches = [m_p for m_p in tmp_out.rglob("*.wav")
+                           if m_p.name != "input_44k.wav" and (
+                               (stem == "vocals" and "vocal" in m_p.name.lower() and "no_vocal" not in m_p.name.lower())
+                               or (stem == "no_vocals" and ("no_vocal" in m_p.name.lower() or "instrumental" in m_p.name.lower() or "other" in m_p.name.lower()))
+                           )]
+                src_stem = matches[0] if matches else None
+
+            if src_stem and src_stem.exists():
                 dst = final_dir / (stem + ".wav")
-                # ВАЖНО: Demucs пишет WAV в своём родном формате — 44.1кГц
-                # СТЕРЕО, а не 16кГц моно, как все остальные wav-файлы в
-                # приложении (см. extract_audio()). Если просто скопировать
-                # файл как есть, load_wav() (который не проверяет реальные
-                # framerate/channels и всегда предполагает 16кГц моно) читает
-                # его неправильно: два интерлived-канала превращаются в
-                # мешанину сэмплов одного "канала" — модель распознавания
-                # получает искажённый звук вместо речи, а тайминги "растяги-
-                # ваются" в ~44100×2/16000 ≈ 5.5 раза относительно реальной
-                # длины. Ресемплируем сразу здесь, чтобы ЛЮБОЙ потребитель
-                # этого файла (распознавание, плеер, экспорт) получал
-                # корректный 16кГц-моно WAV, как и everywhere else.
+                # ВАЖНО: UVR5 пишет WAV в 44.1кГц, тогда как load_wav() и
+                # транскрибация во всём приложении работают с 16кГц моно WAV.
+                # Ресемплируем здесь, чтобы любой потребитель получал 16кГц моно.
                 try:
-                    (ffmpeg.input(str(matches[0]))
+                    (ffmpeg.input(str(src_stem))
                            .output(str(dst), acodec="pcm_s16le", ac=1, ar=16000, loglevel="error")
                            .overwrite_output().run())
                 except Exception as _rs_err:
                     print(f"[SEP] Ресемплинг {stem}.wav не удался ({_rs_err}), копирую как есть", flush=True)
-                    shutil.copy2(str(matches[0]), str(dst))
+                    shutil.copy2(str(src_stem), str(dst))
                 found[stem] = True
 
         # Убираем временную папку
@@ -5127,14 +5178,17 @@ def _do_separate(pid: str, model: str, operation: str):
         if not found:
             tail = "\n".join(log_lines[-20:])
             raise RuntimeError(
-                "Demucs не создал выходные файлы.\n"
+                "UVR5 не создал выходные файлы.\n"
                 "Содержимое вывода:\n" + tail[-1200:]
             )
 
         stems_done = list(found.keys())
         try:
             _sep_elapsed = time.time() - _sep_t0
-            _sep_audio_dur = len(load_wav(UPLOAD_DIR / f"{pid}.wav")) / 16000.0
+            _wav_for_dur = UPLOAD_DIR / f"{pid}_original.wav"
+            if not _wav_for_dur.exists():
+                _wav_for_dur = UPLOAD_DIR / f"{pid}.wav"
+            _sep_audio_dur = len(load_wav(_wav_for_dur)) / 16000.0
             _record_speed("separate", model, _device, _sep_audio_dur, _sep_elapsed)
         except Exception as _rec_err:
             print(f"[SPEED] separate: не удалось записать статистику ({_rec_err})")
@@ -5144,14 +5198,12 @@ def _do_separate(pid: str, model: str, operation: str):
                 "model":model,"operation":operation,"stage":"Готово!",
                 "stems":stems_done,
             }
-        print("[SEP] Done:", pid, stems_done)
+        print("[SEP] UVR5 Done:", pid, model, stems_done)
 
     except Exception as e:
         traceback.print_exc()
-        # Очищаем временную папку при ошибке
         tmp_out = SEP_DIR / "_tmp" / pid
         shutil.rmtree(str(tmp_out), ignore_errors=True)
-        # Укорачиваем сообщение чтобы не было "длинной ошибки"
         err_short = str(e)[:600]
         with _sep_lock:
             _sep_status[pid] = {
@@ -5182,22 +5234,28 @@ def api_gpu_status():
     return jsonify(info)
 
 
+@app.route("/api/uvr5/models")
 @app.route("/api/demucs/models")
-def api_demucs_models():
-    return jsonify(DEMUCS_MODELS)
+def api_uvr5_models():
+    out = {}
+    for k, v in UVR5_MODELS.items():
+        item = dict(v)
+        item["downloaded"] = _uvr5_ensemble_downloaded(k)
+        out[k] = item
+    return jsonify(out)
 
 
 @app.route("/api/projects/<pid>/separate", methods=["POST"])
 def api_separate(pid):
     p = load_proj(pid)
     if not p: return jsonify({"error": "Проект не найден"}), 404
-    if not (UPLOAD_DIR / f"{pid}.wav").exists():
+    if not (UPLOAD_DIR / f"{pid}.wav").exists() and not (UPLOAD_DIR / f"{pid}_original.wav").exists():
         return jsonify({"error": "Сначала загрузите аудиофайл в проект"}), 400
     d = request.json or {}
-    model     = d.get("model", "htdemucs")
+    model     = d.get("model", "uvr5_hybrid_ensemble")
     operation = d.get("operation", "remove_vocals")
-    if model not in DEMUCS_MODELS:
-        return jsonify({"error": "Неизвестная модель"}), 400
+    if model not in UVR5_MODELS:
+        return jsonify({"error": f"Неизвестная модель UVR5: {model}"}), 400
 
     with _sep_lock:
         st = _sep_status.get(pid, {})
@@ -5212,9 +5270,14 @@ def api_separate(pid):
 def api_separate_status(pid):
     with _sep_lock:
         st = dict(_sep_status.get(pid, {"status": None}))
-    # Добавляем инфо о уже готовых файлах для всех моделей
+    # Добавляем инфо о уже готовых файлах для всех моделей (включая старые папки на диске)
     available = {}
-    for m in DEMUCS_MODELS:
+    checked = list(UVR5_MODELS.keys())
+    if SEP_DIR.exists():
+        for d in SEP_DIR.iterdir():
+            if d.is_dir() and d.name != "_tmp" and d.name not in checked:
+                checked.append(d.name)
+    for m in checked:
         stems = []
         for s in ["vocals", "no_vocals"]:
             if _sep_file(pid, m, s).exists():

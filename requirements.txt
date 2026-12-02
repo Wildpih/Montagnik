@@ -9,11 +9,11 @@ transformers
 accelerate
 pyctcdecode
 pywebview
-demucs
+audio-separator[cpu]
 soundfile
 yt-dlp
 # torch и torchaudio НЕ здесь — их ставит setup.ps1 отдельным шагом с
 # автоопределением видеокарты (CUDA-сборка при наличии NVIDIA GPU, иначе
 # обычная CPU-сборка). Обычный "pip install torch" без --index-url на
-# практике ставит CPU-only сборку даже на машинах с NVIDIA-картой — Demucs
+# практике ставит CPU-only сборку даже на машинах с NVIDIA-картой — UVR5
 # и распознавание тогда работают на процессоре, хотя GPU простаивает.
