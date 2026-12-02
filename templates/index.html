@@ -1128,7 +1128,18 @@ function toastDismiss(id){const el=document.getElementById(id);if(el)el.remove()
 // ═══════════════════════════════════════════════════════════════════════
 // PAGE NAVIGATION
 // ═══════════════════════════════════════════════════════════════════════
+function stopAllPlayback(){
+  _segStop=null;
+  _userSeekingVid=false;
+  _suppressSeekSync=false;
+  try{if(vid&&!vid.paused)vid.pause();}catch(e){}
+  try{if(aud&&!aud.paused)aud.pause();}catch(e){}
+  document.querySelectorAll('audio, video').forEach(el=>{
+    try{if(!el.paused)el.pause();}catch(e){}
+  });
+}
 function switchPage(name){
+  if(name!=='workspace') stopAllPlayback();
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   document.querySelectorAll('#page-nav .pnav-btn').forEach(b=>b.classList.remove('active'));
   const pg=document.getElementById('page-'+name);
@@ -1141,6 +1152,14 @@ function switchPage(name){
 }
 
 function switchWsTab(tab){
+  if(tab!=='transcribe'){
+    _segStop=null;
+    try{if(vid&&!vid.paused)vid.pause();}catch(e){}
+    try{if(aud&&!aud.paused)aud.pause();}catch(e){}
+  }
+  if(tab!=='audio'){
+    document.querySelectorAll('.au-player').forEach(el=>{try{if(!el.paused)el.pause();}catch(e){}});
+  }
   document.querySelectorAll('.ws-pane').forEach(p=>{p.style.display='none';});
   document.querySelectorAll('[id^="wstab-"]').forEach(b=>b.classList.remove('active'));
   document.getElementById('ws-pane-'+tab).style.display='flex';
@@ -1172,12 +1191,14 @@ function openWorkspace(pid){
 }
 
 function closeWorkspace(){
+  stopAllPlayback();
   switchPage('hub');
 }
 
 function delCurrentProject(){
   if(!cur)return;
   if(!confirm('Удалить проект «'+cur.name+'»?'))return;
+  stopAllPlayback();
   fetch('/api/projects/'+cur.id,{method:'DELETE'}).then(()=>{
     projects=projects.filter(p=>p.id!==cur.id);
     cur=null; renderHubGrid(); closeWorkspace();
@@ -1390,6 +1411,7 @@ async function hubExportProject(pid, name){
 }
 
 async function openProjectWorkspace(id){
+  stopAllPlayback();
   const r=await fetch('/api/projects/'+id);if(!r.ok){toast('Не найден','err');return;}
   cur=await safeJson(r);
   _hist=[JSON.parse(JSON.stringify(cur.segments))];_histPos=0;updateUndoRedoBtns();
@@ -1456,6 +1478,7 @@ function showUI(){
   renderSegments();
 }
 function hideUI(){
+  stopAllPlayback();
   document.getElementById('no-proj').classList.remove('hidden');
   document.getElementById('topbar').classList.add('hidden');
   document.getElementById('content').classList.add('hidden');
